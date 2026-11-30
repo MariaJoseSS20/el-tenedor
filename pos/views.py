@@ -46,6 +46,7 @@ from .models import (
     Inventario,
     Pedido,
     Producto,
+    TurnoCaja,
     Venta,
     ZonaDelivery,
 )
@@ -115,6 +116,7 @@ from .services_pedidos import (
 )
 
 from . import webpay
+from .turnos import recalcular_turnos_en, resumen_dia, resumen_gastos_dia
 
 def _suma_metodo(ventas_qs, metodo):
 
@@ -303,6 +305,8 @@ def _totales_caja_para_fecha(fecha):
 def recalcular_caja_si_existe(fecha_hora):
 
     """Si hay cierre para la fecha local de la venta, actualiza sus totales."""
+
+    recalcular_turnos_en(fecha_hora)
 
     fecha = timezone.localtime(fecha_hora).date()
 
@@ -987,6 +991,14 @@ class CajaDiariaViewSet(
 
             )
 
+        if TurnoCaja.objects.filter(
+            fecha=fecha, estado=TurnoCaja.Estado.ABIERTO
+        ).exists():
+            return Response(
+                {"detail": "Hay un turno abierto. Ciérrelo antes de cerrar el día."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         totales = _totales_caja_para_fecha(fecha)
 
         try:
@@ -1008,6 +1020,7 @@ class CajaDiariaViewSet(
                 total_webpay=totales["total_webpay"],
 
                 total_egresos=totales["total_egresos"],
+                total_gastos=resumen_gastos_dia(fecha)["total"],
 
                 usuario_cierre=request.user,
 
@@ -1079,6 +1092,8 @@ class CajaDiariaViewSet(
                 else None
             ),
         }
+
+        data.update(resumen_dia(fecha, totales))
 
         data["total_general"] = (
             data["total_efectivo"]

@@ -15,6 +15,7 @@ from .models import (
     Inventario,
     Pedido,
     Producto,
+    TurnoCaja,
     Venta,
     ZonaDelivery,
 )
@@ -310,3 +311,35 @@ class GastoAdmin(admin.ModelAdmin):
     def monto_pesos(self, obj):
         return pesos(obj.monto)
 
+
+@admin.register(TurnoCaja)
+class TurnoCajaAdmin(admin.ModelAdmin):
+    list_display = (
+        "fecha",
+        "numero",
+        "estado",
+        "fondo_inicial_pesos",
+        "efectivo_esperado_pesos",
+        "efectivo_contado_pesos",
+        "diferencia_pesos",
+        "usuario_apertura",
+        "usuario_cierre",
+    )
+    list_filter = ("estado", "fecha")
+    readonly_fields = [f.name for f in TurnoCaja._meta.fields]
+
+    @admin.display(description="Fondo inicial")
+    def fondo_inicial_pesos(self, obj):
+        return pesos(obj.fondo_inicial)
+
+    @admin.display(description="Efectivo esperado")
+    def efectivo_esperado_pesos(self, obj):
+        return pesos(obj.efectivo_esperado)
+
+    @admin.display(description="Efectivo contado")
+    def efectivo_contado_pesos(self, obj):
+        return pesos(obj.efectivo_contado)
+
+    @admin.display(description="Diferencia")
+    def diferencia_pesos(self, obj):
+        return pesos(obj.diferencia)

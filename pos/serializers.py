@@ -391,6 +391,7 @@ class CajaDiariaSerializer(serializers.ModelSerializer):
             "total_transferencias",
             "total_webpay",
             "total_egresos",
+            "total_gastos",
             "efectivo_en_caja",
             "total_general",
             "usuario_cierre",
@@ -398,6 +399,7 @@ class CajaDiariaSerializer(serializers.ModelSerializer):
         )
         read_only_fields = (
             "total_egresos",
+            "total_gastos",
             "efectivo_en_caja",
             "total_efectivo",
             "total_tarjetas",

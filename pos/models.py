@@ -659,6 +659,12 @@ class CajaDiaria(models.Model):
         default=Decimal("0.00"),
         help_text="Salidas de efectivo registradas en el día (egresos activos).",
     )
+    total_gastos = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text="Costos y gastos del día. Informativo: no afecta el efectivo.",
+    )
 
     usuario_cierre = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -994,3 +1000,73 @@ class DetallePedido(models.Model):
     def __str__(self):
 
         return f"{self.cantidad} x {self.producto.nombre}"
+
+
+class TurnoCaja(models.Model):
+    """
+    Turno de caja (máximo dos por día). Se abre con fondo inicial y lo cierra
+    el administrador contando el efectivo. Las ventas y egresos pertenecen al
+    turno por su hora. Al cerrar se guardan los totales del turno.
+    """
+
+    class Estado(models.TextChoices):
+        ABIERTO = "abierto", "Abierto"
+        CERRADO = "cerrado", "Cerrado"
+
+    class Numero(models.IntegerChoices):
+        TURNO_1 = 1, "Turno 1"
+        TURNO_2 = 2, "Turno 2"
+
+    fecha = models.DateField(default=timezone.localdate)
+    numero = models.PositiveSmallIntegerField(choices=Numero.choices)
+    estado = models.CharField(
+        max_length=10, choices=Estado.choices, default=Estado.ABIERTO
+    )
+    fondo_inicial = models.DecimalField(
+        max_digits=12, decimal_places=2, default=Decimal("0.00")
+    )
+    abierto_en = models.DateTimeField(default=timezone.now)
+    usuario_apertura = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="turnos_abiertos",
+    )
+    cerrado_en = models.DateTimeField(null=True, blank=True)
+    usuario_cierre = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="turnos_cerrados",
+    )
+    # Totales guardados al cerrar
+    total_efectivo = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    total_tarjetas = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    total_debito = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    total_credito = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    total_transferencias = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    total_webpay = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    total_egresos = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    cantidad_ventas = models.PositiveIntegerField(default=0)
+    efectivo_esperado = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    efectivo_contado = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    diferencia = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    observacion = models.CharField(max_length=255, blank=True, default="")
+
+    class Meta:
+        ordering = ["-fecha", "-numero"]
+        verbose_name = "turno de caja"
+        verbose_name_plural = "turnos de caja"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["fecha", "numero"], name="turno_unico_por_dia_y_numero"
+            ),
+            models.UniqueConstraint(
+                fields=["estado"],
+                condition=models.Q(estado="abierto"),
+                name="un_solo_turno_abierto",
+            ),
+        ]
+
+    def __str__(self):
+        return f"Turno {self.numero} — {self.fecha} ({self.get_estado_display()})"

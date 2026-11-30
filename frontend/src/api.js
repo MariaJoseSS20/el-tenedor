@@ -215,6 +215,18 @@ export const api = {
       body: JSON.stringify({ fecha }),
     }),
   cajas: () => request("/api/caja-diaria/").then(asList),
+  /** Turnos de caja: el administrador abre (con fondo) y cierra (con efectivo contado). */
+  turnoActual: () => request("/api/turnos/actual/"),
+  abrirTurno: (fondo_inicial, observacion = "") =>
+    request("/api/turnos/abrir/", {
+      method: "POST",
+      body: JSON.stringify({ fondo_inicial, observacion }),
+    }),
+  cerrarTurno: (id, efectivo_contado, observacion = "") =>
+    request(`/api/turnos/${id}/cerrar/`, {
+      method: "POST",
+      body: JSON.stringify({ efectivo_contado, observacion }),
+    }),
   egresos: (fecha) => {
     const q = fecha ? `?fecha=${fecha}` : "";
     return request(`/api/egresos/${q}`).then(asList);
