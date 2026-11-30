@@ -11,6 +11,8 @@ from .views import (
     CartaView,
     ComandaCreateView,
     ComandaDetailView,
+    EgresoViewSet,
+    GastoViewSet,
     HorarioPedidosConfigView,
     HorarioPedidosView,
     InventarioViewSet,
@@ -24,12 +26,16 @@ from .views import (
     ZonaDeliveryViewSet,
     ZonasDeliveryPublicasView,
 )
+from .turnos import TurnoCajaViewSet
 
 router = DefaultRouter()
 router.register(r"productos", ProductoViewSet, basename="producto")
 router.register(r"inventario", InventarioViewSet, basename="inventario")
 router.register(r"ventas", VentaViewSet, basename="venta")
+router.register(r"egresos", EgresoViewSet, basename="egreso")
+router.register(r"gastos", GastoViewSet, basename="gasto")
 router.register(r"caja-diaria", CajaDiariaViewSet, basename="caja-diaria")
+router.register(r"turnos", TurnoCajaViewSet, basename="turno")
 router.register(r"pedidos", PedidoViewSet, basename="pedido")
 router.register(r"zonas-delivery", ZonaDeliveryViewSet, basename="zona-delivery")
 

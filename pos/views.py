@@ -18,7 +18,7 @@ from django.conf import settings
 
 from django.db import IntegrityError, transaction
 
-from django.db.models import F, Sum
+from django.db.models import Count, F, Sum
 
 from django.shortcuts import redirect
 
@@ -41,10 +41,13 @@ from .models import (
     Bitacora,
     CajaDiaria,
     DetalleVenta,
+    Egreso,
+    Gasto,
     HorarioPedidosWeb,
     Inventario,
     Pedido,
     Producto,
+    TurnoCaja,
     Venta,
     ZonaDelivery,
 )
@@ -55,6 +58,8 @@ from .permissions import (
     EsCajeroOAdministrador,
 
     LecturaTodosEscrituraAdmin,
+    PermisoEgresos,
+    PermisoGastos,
     PuedeAjustarInventario,
     PermisoVentas,
 
@@ -73,6 +78,8 @@ from .serializers import (
     CartaProductoSerializer,
 
     CustomUserSerializer,
+    EgresoSerializer,
+    GastoSerializer,
     HorarioPedidosWebSerializer,
     InventarioSerializer,
 
@@ -113,6 +120,7 @@ from .services_pedidos import (
 )
 
 from . import webpay
+from .turnos import recalcular_turnos_en, resumen_dia, resumen_gastos_dia
 
 def _suma_metodo(ventas_qs, metodo):
 
@@ -260,9 +268,31 @@ def _totales_caja_para_fecha(fecha):
 
 
 
+    egresos = Egreso.objects.filter(
+        fecha_hora__date=fecha,
+        estado=Egreso.Estado.ACTIVO,
+    ).select_related("usuario")
+    total_egresos = egresos.aggregate(t=Sum("monto"))["t"] or Decimal("0.00")
+    detalle_egresos = [
+        {
+            "egreso_id": e.id,
+            "fecha_hora": e.fecha_hora,
+            "usuario": e.usuario.username,
+            "descripcion": e.descripcion,
+            "monto": e.monto,
+        }
+        for e in egresos
+    ]
+
     return {
 
         **totales,
+
+        "total_egresos": total_egresos,
+
+        "efectivo_en_caja": totales["total_efectivo"] - total_egresos,
+
+        "egresos": detalle_egresos,
 
         "cantidad_ventas": ventas.count(),
 
@@ -279,6 +309,8 @@ def _totales_caja_para_fecha(fecha):
 def recalcular_caja_si_existe(fecha_hora):
 
     """Si hay cierre para la fecha local de la venta, actualiza sus totales."""
+
+    recalcular_turnos_en(fecha_hora)
 
     fecha = timezone.localtime(fecha_hora).date()
 
@@ -306,9 +338,13 @@ def recalcular_caja_si_existe(fecha_hora):
 
     caja.total_webpay = totales["total_webpay"]
 
+    caja.total_egresos = totales["total_egresos"]
+
     caja.save(
 
         update_fields=[
+
+            "total_egresos",
 
             "total_efectivo",
 
@@ -973,6 +1009,14 @@ class CajaDiariaViewSet(
 
             )
 
+        if TurnoCaja.objects.filter(
+            fecha=fecha, estado=TurnoCaja.Estado.ABIERTO
+        ).exists():
+            return Response(
+                {"detail": "Hay un turno abierto. Ciérrelo antes de cerrar el día."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         totales = _totales_caja_para_fecha(fecha)
 
         try:
@@ -992,6 +1036,9 @@ class CajaDiariaViewSet(
                 total_transferencias=totales["total_transferencias"],
 
                 total_webpay=totales["total_webpay"],
+
+                total_egresos=totales["total_egresos"],
+                total_gastos=resumen_gastos_dia(fecha)["total"],
 
                 usuario_cierre=request.user,
 
@@ -1048,6 +1095,9 @@ class CajaDiariaViewSet(
             "total_credito": totales["total_credito"],
             "total_transferencias": totales["total_transferencias"],
             "total_webpay": totales["total_webpay"],
+            "total_egresos": totales["total_egresos"],
+            "efectivo_en_caja": totales["efectivo_en_caja"],
+            "egresos": totales["egresos"],
             "cantidad_ventas": totales["cantidad_ventas"],
             "movimientos": totales["movimientos"],
             "cerrada": caja_cerrada is not None,
@@ -1061,6 +1111,8 @@ class CajaDiariaViewSet(
             ),
         }
 
+        data.update(resumen_dia(fecha, totales))
+
         data["total_general"] = (
             data["total_efectivo"]
             + data["total_tarjetas"]
@@ -1071,6 +1123,292 @@ class CajaDiariaViewSet(
         )
 
         return Response(data)
+
+
+class EgresoViewSet(
+    mixins.CreateModelMixin,
+    mixins.RetrieveModelMixin,
+    mixins.ListModelMixin,
+    mixins.UpdateModelMixin,
+    viewsets.GenericViewSet,
+):
+    """
+    Salidas de efectivo de la caja.
+
+    - POST: cajero y administrador. Se registra con la hora actual y se
+      descuenta del efectivo en caja del día.
+    - GET: cajero ve los propios; administrador ve todos. Filtro ?fecha=YYYY-MM-DD.
+    - PATCH {"estado": "anulado"}: solo administrador. No se borran.
+    - GET efectivo-disponible/: efectivo de ventas, egresos y efectivo en caja.
+    """
+
+    serializer_class = EgresoSerializer
+    permission_classes = [PermisoEgresos]
+    http_method_names = ["get", "post", "put", "patch", "head", "options"]
+    queryset = Egreso.objects.select_related("usuario")
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        user = self.request.user
+        if not getattr(user, "es_administrador", False):
+            qs = qs.filter(usuario=user)
+        fecha_str = self.request.query_params.get("fecha")
+        if fecha_str and self.action == "list":
+            from datetime import date
+
+            try:
+                qs = qs.filter(fecha_hora__date=date.fromisoformat(fecha_str))
+            except ValueError as exc:
+                raise serializers.ValidationError(
+                    {"detail": "Formato de fecha inválido. Use YYYY-MM-DD."}
+                ) from exc
+        return qs
+
+    def create(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        ahora = timezone.now()
+        if dia_ya_cerrado(ahora):
+            return Response(
+                {"detail": "La caja de hoy ya está cerrada. No se pueden registrar egresos."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        monto = serializer.validated_data["monto"]
+        with transaction.atomic():
+            disponible = _totales_caja_para_fecha(timezone.localtime(ahora).date())[
+                "efectivo_en_caja"
+            ]
+            if monto > disponible:
+                return Response(
+                    {
+                        "detail": (
+                            "No hay suficiente efectivo en caja. "
+                            f"Disponible: ${disponible:,.0f}".replace(",", ".")
+                        )
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            egreso = serializer.save(usuario=request.user, fecha_hora=ahora)
+
+        return Response(
+            self.get_serializer(egreso).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+    def partial_update(self, request, *args, **kwargs):
+        """Anulación (solo Administrador). Body: {"estado": "anulado"}."""
+        egreso = self.get_object()
+        if request.data.get("estado") != Egreso.Estado.ANULADO:
+            return Response(
+                {"detail": "Solo se permite cambiar el estado a 'anulado'."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if egreso.estado == Egreso.Estado.ANULADO:
+            return Response(
+                {"detail": "El egreso ya está anulado."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        egreso.estado = Egreso.Estado.ANULADO
+        egreso.save(update_fields=["estado"])
+        recalcular_caja_si_existe(egreso.fecha_hora)
+        return Response(self.get_serializer(egreso).data)
+
+    def update(self, request, *args, **kwargs):
+        if kwargs.get("partial"):
+            return self.partial_update(request, *args, **kwargs)
+        return Response(
+            {"detail": "Use PATCH con {\"estado\": \"anulado\"} para anular."},
+            status=status.HTTP_405_METHOD_NOT_ALLOWED,
+        )
+
+    @action(detail=False, methods=["get"], url_path="efectivo-disponible")
+    def efectivo_disponible(self, request):
+        """Efectivo de ventas del día menos egresos activos."""
+        try:
+            fecha = _parse_fecha_query(request)
+        except serializers.ValidationError as exc:
+            return Response(exc.detail, status=status.HTTP_400_BAD_REQUEST)
+        totales = _totales_caja_para_fecha(fecha)
+        return Response(
+            {
+                "fecha": fecha,
+                "total_efectivo": totales["total_efectivo"],
+                "total_egresos": totales["total_egresos"],
+                "efectivo_en_caja": totales["efectivo_en_caja"],
+                "cerrada": CajaDiaria.objects.filter(fecha=fecha).exists(),
+            }
+        )
+
+
+def _semana_de(fecha):
+    """Lunes y domingo de la semana que contiene `fecha`."""
+    from datetime import timedelta
+
+    lunes = fecha - timedelta(days=fecha.weekday())
+    return lunes, lunes + timedelta(days=6)
+
+
+class GastoViewSet(
+    mixins.CreateModelMixin,
+    mixins.RetrieveModelMixin,
+    mixins.ListModelMixin,
+    mixins.UpdateModelMixin,
+    viewsets.GenericViewSet,
+):
+    """
+    Costos y gastos del negocio. NO afectan la caja.
+
+    - POST: cajero y administrador.
+    - GET: cajero ve los propios; administrador ve todos.
+      Filtros: ?desde=YYYY-MM-DD&hasta=YYYY-MM-DD
+    - PATCH {"estado": "anulado"}: solo administrador. No se borran.
+    - GET resumen/?desde=&hasta=: solo administrador (día, semana, mes o rango).
+    - GET resumen-semanal/?fecha=YYYY-MM-DD: atajo de la semana (lunes a domingo).
+    - Filtros de listado: ?tipo=&categoria=&medio_pago=&estado=
+    """
+
+    serializer_class = GastoSerializer
+    permission_classes = [PermisoGastos]
+    http_method_names = ["get", "post", "put", "patch", "head", "options"]
+    queryset = Gasto.objects.select_related("usuario")
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        user = self.request.user
+        if not getattr(user, "es_administrador", False):
+            qs = qs.filter(usuario=user)
+        if self.action == "list":
+            from datetime import date
+
+            params = self.request.query_params
+            for param, lookup in (("desde", "fecha__gte"), ("hasta", "fecha__lte")):
+                valor = params.get(param)
+                if not valor:
+                    continue
+                try:
+                    qs = qs.filter(**{lookup: date.fromisoformat(valor)})
+                except ValueError as exc:
+                    raise serializers.ValidationError(
+                        {"detail": "Formato de fecha inválido. Use YYYY-MM-DD."}
+                    ) from exc
+            for campo in ("tipo", "categoria", "medio_pago", "estado"):
+                valor = params.get(campo)
+                if valor:
+                    qs = qs.filter(**{campo: valor})
+        return qs
+
+    def perform_create(self, serializer):
+        serializer.save(usuario=self.request.user)
+
+    def partial_update(self, request, *args, **kwargs):
+        """Anulación (solo Administrador). Body: {"estado": "anulado"}."""
+        gasto = self.get_object()
+        if request.data.get("estado") != Gasto.Estado.ANULADO:
+            return Response(
+                {"detail": "Solo se permite cambiar el estado a 'anulado'."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if gasto.estado == Gasto.Estado.ANULADO:
+            return Response(
+                {"detail": "El registro ya está anulado."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        gasto.estado = Gasto.Estado.ANULADO
+        gasto.save(update_fields=["estado"])
+        return Response(self.get_serializer(gasto).data)
+
+    def update(self, request, *args, **kwargs):
+        if kwargs.get("partial"):
+            return self.partial_update(request, *args, **kwargs)
+        return Response(
+            {"detail": "Use PATCH con {\"estado\": \"anulado\"} para anular."},
+            status=status.HTTP_405_METHOD_NOT_ALLOWED,
+        )
+
+    @action(detail=False, methods=["get"], url_path="resumen")
+    def resumen(self, request):
+        """
+        Resumen de un período cualquiera (solo Administrador).
+        ?desde=YYYY-MM-DD&hasta=YYYY-MM-DD (por defecto, hoy).
+        """
+        from datetime import date
+
+        hoy = timezone.localdate()
+        try:
+            desde = date.fromisoformat(request.query_params.get("desde") or str(hoy))
+            hasta = date.fromisoformat(request.query_params.get("hasta") or str(desde))
+        except ValueError:
+            return Response(
+                {"detail": "Formato de fecha inválido. Use YYYY-MM-DD."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if desde > hasta:
+            return Response(
+                {"detail": "La fecha 'desde' no puede ser posterior a 'hasta'."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return Response(_resumen_gastos(desde, hasta))
+
+    @action(detail=False, methods=["get"], url_path="resumen-semanal")
+    def resumen_semanal(self, request):
+        """Atajo: semana de lunes a domingo que contiene ?fecha=."""
+        try:
+            fecha = _parse_fecha_query(request)
+        except serializers.ValidationError as exc:
+            return Response(exc.detail, status=status.HTTP_400_BAD_REQUEST)
+        desde, hasta = _semana_de(fecha)
+        return Response(_resumen_gastos(desde, hasta))
+
+
+def _resumen_gastos(desde, hasta):
+    """Ventas, costos, gastos y resultado entre dos fechas (inclusive)."""
+    gastos = Gasto.objects.filter(
+        fecha__gte=desde,
+        fecha__lte=hasta,
+        estado=Gasto.Estado.ACTIVO,
+    )
+    total_costos = (
+        gastos.filter(tipo=Gasto.Tipo.COSTO).aggregate(t=Sum("monto"))["t"]
+        or Decimal("0.00")
+    )
+    total_gastos = (
+        gastos.filter(tipo=Gasto.Tipo.GASTO).aggregate(t=Sum("monto"))["t"]
+        or Decimal("0.00")
+    )
+    total_ventas = (
+        Venta.objects.filter(
+            fecha_hora__date__gte=desde,
+            fecha_hora__date__lte=hasta,
+            estado=Venta.Estado.COMPLETADA,
+        ).aggregate(t=Sum("total"))["t"]
+        or Decimal("0.00")
+    )
+
+    nombres_categoria = dict(Gasto.Categoria.choices)
+    por_categoria = [
+        {
+            "categoria": row["categoria"],
+            "nombre": nombres_categoria.get(row["categoria"], row["categoria"]),
+            "tipo": row["tipo"],
+            "monto": row["monto"],
+            "cantidad": row["cantidad"],
+        }
+        for row in gastos.values("categoria", "tipo")
+        .annotate(monto=Sum("monto"), cantidad=Count("id"))
+        .order_by("-monto")
+    ]
+
+    return {
+        "desde": desde,
+        "hasta": hasta,
+        "total_ventas": total_ventas,
+        "total_costos": total_costos,
+        "total_gastos": total_gastos,
+        "resultado": total_ventas - total_costos - total_gastos,
+        "por_categoria": por_categoria,
+    }
 
 
 def _parse_fecha_query(request):
@@ -1214,6 +1552,10 @@ class ReporteDiarioView(APIView):
                 "total_webpay": str(total_webpay),
 
                 "total_general": str(total_general),
+
+                "total_egresos": str(totales_pago["total_egresos"]),
+
+                "efectivo_en_caja": str(totales_pago["efectivo_en_caja"]),
 
                 "por_entrega": por_entrega,
 

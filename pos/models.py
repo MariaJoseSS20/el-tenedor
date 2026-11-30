@@ -709,6 +709,18 @@ class CajaDiaria(models.Model):
         decimal_places=2,
         default=Decimal("0.00"),
     )
+    total_egresos = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text="Salidas de efectivo registradas en el día (egresos activos).",
+    )
+    total_gastos = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text="Costos y gastos del día. Informativo: no afecta el efectivo.",
+    )
 
     usuario_cierre = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -731,6 +743,11 @@ class CajaDiaria(models.Model):
         )
 
     @property
+    def efectivo_en_caja(self):
+        """Efectivo de ventas menos las salidas de efectivo del día."""
+        return self.total_efectivo - self.total_egresos
+
+    @property
     def total_general(self):
         return (
             self.total_efectivo
@@ -740,6 +757,120 @@ class CajaDiaria(models.Model):
             + self.total_transferencias
             + self.total_webpay
         )
+
+
+class Egreso(models.Model):
+    """
+    Salida de efectivo de la caja (pago a proveedor, compra de insumos, etc.).
+
+    - Lo registran cajeros y administradores.
+    - Se descuenta del efectivo en caja del día.
+    - No se borra: el administrador puede anularlo para conservar auditoría.
+    """
+
+    class Estado(models.TextChoices):
+        ACTIVO = "activo", "Activo"
+        ANULADO = "anulado", "Anulado"
+
+    fecha_hora = models.DateTimeField(default=timezone.now)
+    monto = models.DecimalField(max_digits=12, decimal_places=2)
+    descripcion = models.CharField(
+        max_length=255,
+        help_text="Motivo de la salida de efectivo. Ej. compra de hielo.",
+    )
+    usuario = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="egresos",
+    )
+    estado = models.CharField(
+        max_length=10,
+        choices=Estado.choices,
+        default=Estado.ACTIVO,
+    )
+    creado_en = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-fecha_hora"]
+        verbose_name = "egreso"
+        verbose_name_plural = "egresos"
+
+    def __str__(self):
+        return f"Egreso #{self.pk} — {self.monto} ({self.get_estado_display()})"
+
+
+class Gasto(models.Model):
+    """
+    Costo o gasto del negocio (control administrativo).
+
+    NO afecta la caja: sirve para registrar pagos hechos por la dueña,
+    transferencias, tarjeta, etc. Las salidas de efectivo de la caja
+    se registran aparte como Egreso.
+    """
+
+    class Tipo(models.TextChoices):
+        COSTO = "costo", "Costo"
+        GASTO = "gasto", "Gasto"
+
+    class Categoria(models.TextChoices):
+        INSUMOS = "insumos", "Insumos / materia prima"
+        EMPAQUES = "empaques", "Empaques"
+        SUELDOS = "sueldos", "Sueldos"
+        ARRIENDO = "arriendo", "Arriendo"
+        SERVICIOS = "servicios", "Servicios básicos"
+        MANTENCION = "mantencion", "Mantención"
+        TRANSPORTE = "transporte", "Transporte / delivery"
+        MARKETING = "marketing", "Publicidad"
+        IMPUESTOS = "impuestos", "Impuestos y comisiones"
+        OTROS = "otros", "Otros"
+
+    class MedioPago(models.TextChoices):
+        DUENA = "duena", "Pagado por la dueña"
+        TRANSFERENCIA = "transferencia", "Transferencia"
+        TARJETA = "tarjeta", "Tarjeta"
+        EFECTIVO = "efectivo", "Efectivo (fuera de caja)"
+        OTRO = "otro", "Otro"
+
+    class Estado(models.TextChoices):
+        ACTIVO = "activo", "Activo"
+        ANULADO = "anulado", "Anulado"
+
+    fecha = models.DateField(default=timezone.localdate)
+    tipo = models.CharField(max_length=10, choices=Tipo.choices)
+    categoria = models.CharField(max_length=20, choices=Categoria.choices)
+    descripcion = models.CharField(max_length=255)
+    monto = models.DecimalField(max_digits=12, decimal_places=2)
+    medio_pago = models.CharField(
+        max_length=20,
+        choices=MedioPago.choices,
+        default=MedioPago.DUENA,
+    )
+    proveedor = models.CharField(max_length=120, blank=True, default="")
+    documento = models.CharField(
+        max_length=60,
+        blank=True,
+        default="",
+        help_text="N° de boleta o factura (opcional).",
+    )
+    usuario = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="gastos",
+    )
+    estado = models.CharField(
+        max_length=10,
+        choices=Estado.choices,
+        default=Estado.ACTIVO,
+    )
+    creado_en = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-fecha", "-creado_en"]
+        verbose_name = "costo o gasto"
+        verbose_name_plural = "costos y gastos"
+
+    def __str__(self):
+        return f"{self.get_tipo_display()} #{self.pk} — {self.monto} ({self.fecha})"
 
 
 class Pedido(models.Model):
@@ -954,3 +1085,73 @@ class Bitacora(models.Model):
 
     def __str__(self):
         return f"{self.accion} — {self.usuario}"
+
+
+class TurnoCaja(models.Model):
+    """
+    Turno de caja (máximo dos por día). Se abre con fondo inicial y lo cierra
+    el administrador contando el efectivo. Las ventas y egresos pertenecen al
+    turno por su hora. Al cerrar se guardan los totales del turno.
+    """
+
+    class Estado(models.TextChoices):
+        ABIERTO = "abierto", "Abierto"
+        CERRADO = "cerrado", "Cerrado"
+
+    class Numero(models.IntegerChoices):
+        TURNO_1 = 1, "Turno 1"
+        TURNO_2 = 2, "Turno 2"
+
+    fecha = models.DateField(default=timezone.localdate)
+    numero = models.PositiveSmallIntegerField(choices=Numero.choices)
+    estado = models.CharField(
+        max_length=10, choices=Estado.choices, default=Estado.ABIERTO
+    )
+    fondo_inicial = models.DecimalField(
+        max_digits=12, decimal_places=2, default=Decimal("0.00")
+    )
+    abierto_en = models.DateTimeField(default=timezone.now)
+    usuario_apertura = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="turnos_abiertos",
+    )
+    cerrado_en = models.DateTimeField(null=True, blank=True)
+    usuario_cierre = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="turnos_cerrados",
+    )
+    # Totales guardados al cerrar
+    total_efectivo = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    total_tarjetas = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    total_debito = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    total_credito = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    total_transferencias = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    total_webpay = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    total_egresos = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    cantidad_ventas = models.PositiveIntegerField(default=0)
+    efectivo_esperado = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    efectivo_contado = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    diferencia = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    observacion = models.CharField(max_length=255, blank=True, default="")
+
+    class Meta:
+        ordering = ["-fecha", "-numero"]
+        verbose_name = "turno de caja"
+        verbose_name_plural = "turnos de caja"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["fecha", "numero"], name="turno_unico_por_dia_y_numero"
+            ),
+            models.UniqueConstraint(
+                fields=["estado"],
+                condition=models.Q(estado="abierto"),
+                name="un_solo_turno_abierto",
+            ),
+        ]
+
+    def __str__(self):
+        return f"Turno {self.numero} — {self.fecha} ({self.get_estado_display()})"
