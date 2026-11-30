@@ -15,7 +15,7 @@ from rest_framework import status
 from rest_framework.test import APIClient
 
 from pos.horario_pedidos import MENSAJE_CERRADO, estado_pedidos_web
-from pos.models import CajaDiaria, CustomUser, Inventario, Producto, Venta, ZonaDelivery
+from pos.models import Bitacora, CajaDiaria, CustomUser, Inventario, Producto, Venta, ZonaDelivery
 
 
 class BaseAPITest(TestCase):
@@ -618,6 +618,21 @@ class PedidosWebpayTests(BaseAPITest):
         self.assertEqual(recibido.status_code, status.HTTP_200_OK)
         pedido.refresh_from_db()
         self.assertEqual(pedido.estado, Pedido.Estado.RECIBIDO)
+        self.assertIsNotNone(pedido.venta_id)
+        self.assertEqual(pedido.venta.total, pedido.total)
+        self.assertEqual(pedido.venta.metodo_pago, Venta.MetodoPago.EFECTIVO)
+
+        # Verifica que la venta del pedido web en tienda aparezca en caja y reporte diario (sin duplicar)
+        self.auth(self.admin)
+        preview = self.client.get("/api/caja-diaria/preview/")
+        self.assertEqual(preview.status_code, status.HTTP_200_OK)
+        self.assertEqual(Decimal(preview.data["total_efectivo"]), pedido.total)
+        self.assertEqual(preview.data["cantidad_ventas"], 1)
+
+        reporte = self.client.get("/api/reportes/diario/")
+        self.assertEqual(reporte.status_code, status.HTTP_200_OK)
+        self.assertEqual(Decimal(reporte.data["total_general"]), pedido.total)
+        self.assertEqual(reporte.data["cantidad_ventas"], 1)
 
     def test_delivery_sin_direccion_rechazado(self):
         r = self.client.post(
@@ -1020,4 +1035,165 @@ class RegistroYPaginacionTests(BaseAPITest):
         self.assertEqual(r.status_code, status.HTTP_200_OK)
         self.admin.refresh_from_db()
         self.assertTrue(self.admin.password.startswith("pbkdf2_sha256$100000$"))
+
+
+class CopropietarioTests(BaseAPITest):
+    def setUp(self):
+        super().setUp()
+        self.dueno = CustomUser.objects.create_user(
+            username="copropietario_test",
+            password="pass1234",
+            rol=CustomUser.Rol.COPROPIETARIO,
+        )
+
+    def _venta_del_cajero(self):
+        self.auth(self.cajero)
+        r = self.client.post(
+            "/api/ventas/",
+            {
+                "metodo_pago": "efectivo",
+                "tipo_entrega": "retiro",
+                "cobro_delivery": "0",
+                "detalles": [{"producto": self.producto.id, "cantidad": 1}],
+            },
+            format="json",
+        )
+        self.assertEqual(r.status_code, status.HTTP_201_CREATED)
+        return r.data["id"]
+
+    def test_copropietario_anula_y_no_cierra_ni_ve_bitacora(self):
+        venta_id = self._venta_del_cajero()
+
+        self.auth(self.dueno)
+        anulada = self.client.patch(
+            f"/api/ventas/{venta_id}/",
+            {"estado": "anulada"},
+            format="json",
+        )
+        self.assertEqual(anulada.status_code, status.HTTP_200_OK)
+        self.assertEqual(anulada.data["estado"], "anulada")
+
+        cierre = self.client.post(
+            "/api/caja-diaria/",
+            {"fecha": str(timezone.localdate())},
+            format="json",
+        )
+        self.assertEqual(cierre.status_code, status.HTTP_403_FORBIDDEN)
+
+        bitacora = self.client.get("/api/bitacora/")
+        self.assertEqual(bitacora.status_code, status.HTTP_403_FORBIDDEN)
+
+        self.auth(self.admin)
+        filas = self.client.get("/api/bitacora/").data
+        acciones = {(f["usuario"], f["detalle"]) for f in filas}
+        self.assertIn(("copropietario_test", "cierre de caja"), acciones)
+        self.assertIn(("copropietario_test", "consulta de bitácora"), acciones)
+
+    def test_copropietario_ajusta_inventario(self):
+        self.auth(self.dueno)
+        r = self.client.post(
+            "/api/inventario/",
+            {"nombre": "Envases", "cantidad": 4, "notas": "compra"},
+            format="json",
+        )
+        self.assertEqual(r.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(r.data["cantidad"], 4)
+
+
+class ComandaYBitacoraTests(BaseAPITest):
+    def setUp(self):
+        super().setUp()
+        self.trabajador = CustomUser.objects.create_user(
+            username="trabajador_test",
+            password="pass1234",
+            rol=CustomUser.Rol.TRABAJADOR,
+        )
+        self.cocina = CustomUser.objects.create_user(
+            username="cocina_test",
+            password="pass1234",
+            rol=CustomUser.Rol.COCINA,
+        )
+        self.shawarma = Producto.objects.create(
+            nombre="Shawarma",
+            precio=Decimal("6500.00"),
+            categoria=Producto.Categoria.SHAWARMAS,
+        )
+        self.gohan = Producto.objects.create(
+            nombre="Gohan",
+            precio=Decimal("7000.00"),
+            categoria=Producto.Categoria.GOHAN,
+        )
+
+    def test_comanda_sin_telefono_ni_direccion(self):
+        self.auth(self.trabajador)
+        creado = self.client.post(
+            "/api/comandas/",
+            {
+                "modalidad": "retiro",
+                "lineas": [
+                    {"producto": self.shawarma.id, "cantidad": 1, "observacion": ""},
+                    {
+                        "producto": self.gohan.id,
+                        "cantidad": 2,
+                        "observacion": "sin sésamo",
+                    },
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(creado.status_code, status.HTTP_201_CREATED)
+        identificador = creado.data["id"]
+
+        self.auth(self.cocina)
+        comanda = self.client.get(f"/api/comandas/{identificador}/")
+        self.assertEqual(comanda.status_code, status.HTTP_200_OK)
+        self.assertEqual(comanda.data["id"], identificador)
+        self.assertEqual(comanda.data["modalidad"], "retiro")
+        self.assertEqual(
+            comanda.data["lineas"],
+            [
+                {"producto": "Shawarma", "cantidad": 1, "observacion": ""},
+                {"producto": "Gohan", "cantidad": 2, "observacion": "sin sésamo"},
+            ],
+        )
+        self.assertNotIn("telefono", comanda.data)
+        self.assertNotIn("direccion", comanda.data)
+
+    def test_cierre_denegado_queda_en_bitacora_y_clave_invalida(self):
+        self.auth(self.trabajador)
+        cierre = self.client.post(
+            "/api/caja-diaria/",
+            {"fecha": str(timezone.localdate())},
+            format="json",
+        )
+        self.assertEqual(cierre.status_code, status.HTTP_403_FORBIDDEN)
+
+        self.auth(self.admin)
+        bitacora = self.client.get("/api/bitacora/")
+        self.assertEqual(bitacora.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(bitacora.data), 1)
+        fila = bitacora.data[0]
+        self.assertEqual(fila["usuario"], "trabajador_test")
+        self.assertEqual(fila["accion"], "acceso_denegado")
+        self.assertEqual(fila["detalle"], "cierre de caja")
+        self.assertTrue(fila["fecha_hora"])
+        self.assertTrue(fila["direccion_ip"])
+        self.assertEqual(Bitacora.objects.count(), 1)
+
+        self.client.force_authenticate(user=None)
+        ingreso = self.client.post(
+            "/api/token/",
+            {"username": "trabajador_test", "password": "clave-distinta"},
+            format="json",
+        )
+        self.assertEqual(ingreso.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertNotIn("access", ingreso.data)
+
+        self.auth(self.admin)
+        aceptado = self.client.post(
+            "/api/caja-diaria/",
+            {"fecha": str(timezone.localdate())},
+            format="json",
+        )
+        self.assertEqual(aceptado.status_code, status.HTTP_201_CREATED)
 

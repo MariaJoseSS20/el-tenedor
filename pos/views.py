@@ -38,6 +38,7 @@ from rest_framework.throttling import AnonRateThrottle
 from rest_framework.views import APIView
 
 from .models import (
+    Bitacora,
     CajaDiaria,
     DetalleVenta,
     HorarioPedidosWeb,
@@ -54,8 +55,12 @@ from .permissions import (
     EsCajeroOAdministrador,
 
     LecturaTodosEscrituraAdmin,
-
+    PuedeAjustarInventario,
     PermisoVentas,
+
+    PuedeLeerComanda,
+
+    PuedeRegistrarComanda,
 
 )
 
@@ -93,6 +98,7 @@ from .serializers import (
 )
 from .horario_pedidos import estado_pedidos_web, pedidos_web_abiertos
 from .services_pedidos import (
+    crear_venta_desde_pedido,
 
     confirmar_pago_autorizado,
 
@@ -465,7 +471,7 @@ class InventarioViewSet(viewsets.ModelViewSet):
 
     queryset = Inventario.objects.all()
     serializer_class = InventarioSerializer
-    permission_classes = [LecturaTodosEscrituraAdmin]
+    permission_classes = [PuedeAjustarInventario]
 
     http_method_names = [
         "get",
@@ -523,7 +529,10 @@ class VentaViewSet(
 
         user = self.request.user
 
-        if not getattr(user, "es_administrador", False):
+        if not (
+            getattr(user, "es_administrador", False)
+            or getattr(user, "es_copropietario", False)
+        ):
 
             qs = qs.filter(cajero=user)
 
@@ -926,6 +935,17 @@ class CajaDiariaViewSet(
     queryset = CajaDiaria.objects.select_related("usuario_cierre").all()
 
     permission_classes = [EsAdministrador]
+
+    def permission_denied(self, request, message=None, code=None):
+        user = getattr(request, "user", None)
+        if user is not None and user.is_authenticated:
+            Bitacora.objects.create(
+                usuario=user,
+                direccion_ip=_direccion_ip(request),
+                accion="acceso_denegado",
+                detalle="cierre de caja",
+            )
+        super().permission_denied(request, message, code)
 
     def get_serializer_class(self):
 
@@ -1541,8 +1561,134 @@ class PedidoViewSet(
 
             )
 
-        pedido.estado = Pedido.Estado.RECIBIDO
-
-        pedido.save(update_fields=["estado", "actualizado_en"])
+        if pedido.venta_id is None:
+            metodo_req = (request.data.get("metodo_pago") or "").strip().lower()
+            metodos_validos = {
+                Venta.MetodoPago.EFECTIVO,
+                Venta.MetodoPago.TARJETA,
+                Venta.MetodoPago.TRANSFERENCIA,
+            }
+            metodo = (
+                metodo_req
+                if metodo_req in metodos_validos
+                else Venta.MetodoPago.EFECTIVO
+            )
+            crear_venta_desde_pedido(
+                pedido,
+                metodo_pago=metodo,
+                cajero=request.user,
+                nuevo_estado=Pedido.Estado.RECIBIDO,
+            )
+        else:
+            pedido.estado = Pedido.Estado.RECIBIDO
+            pedido.save(update_fields=["estado", "actualizado_en"])
 
         return Response(PedidoSerializer(pedido).data)
+
+
+def _direccion_ip(request):
+    forwarded = request.META.get("HTTP_X_FORWARDED_FOR", "")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.META.get("REMOTE_ADDR") or "127.0.0.1"
+
+
+class ComandaCreateView(APIView):
+    """Registra el pedido de atención. La comanda es la lectura de esa misma venta."""
+
+    permission_classes = [PuedeRegistrarComanda]
+
+    def post(self, request):
+        modalidad = request.data.get("modalidad")
+        lineas = request.data.get("lineas")
+        if modalidad not in (Venta.TipoEntrega.RETIRO, Venta.TipoEntrega.DELIVERY):
+            return Response(
+                {"modalidad": "La modalidad debe ser retiro o delivery."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if not isinstance(lineas, list) or not lineas:
+            return Response(
+                {"lineas": "El pedido debe incluir al menos una línea."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        payload = {
+            "metodo_pago": Venta.MetodoPago.EFECTIVO,
+            "tipo_entrega": modalidad,
+            "cobro_delivery": "0",
+            "detalles": [
+                {
+                    "producto": linea.get("producto"),
+                    "cantidad": linea.get("cantidad"),
+                    "notas": linea.get("observacion") or "",
+                }
+                for linea in lineas
+            ],
+        }
+        serializer = VentaSerializer(data=payload, context={"request": request})
+        serializer.is_valid(raise_exception=True)
+        venta = serializer.save()
+        return Response({"id": venta.id}, status=status.HTTP_201_CREATED)
+
+
+class ComandaDetailView(APIView):
+    """Consulta de cocina. No incluye teléfono ni dirección."""
+
+    permission_classes = [PuedeLeerComanda]
+
+    def get(self, request, pk):
+        venta = (
+            Venta.objects.prefetch_related("detalles__producto").filter(pk=pk).first()
+        )
+        if venta is None:
+            return Response(
+                {"detail": "No existe esa comanda."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        return Response(
+            {
+                "id": venta.id,
+                "modalidad": venta.tipo_entrega,
+                "lineas": [
+                    {
+                        "producto": detalle.producto.nombre,
+                        "cantidad": detalle.cantidad,
+                        "observacion": detalle.notas,
+                    }
+                    for detalle in venta.detalles.all()
+                ],
+            }
+        )
+
+
+class BitacoraListView(APIView):
+    """Listado de la traza. Solo administración."""
+
+    permission_classes = [EsAdministrador]
+    pagination_class = None
+
+    def permission_denied(self, request, message=None, code=None):
+        user = getattr(request, "user", None)
+        if user is not None and user.is_authenticated:
+            Bitacora.objects.create(
+                usuario=user,
+                direccion_ip=_direccion_ip(request),
+                accion="acceso_denegado",
+                detalle="consulta de bitácora",
+            )
+        super().permission_denied(request, message, code)
+
+    def get(self, request):
+        filas = Bitacora.objects.select_related("usuario").order_by("id")
+        return Response(
+            [
+                {
+                    "id": fila.id,
+                    "fecha_hora": fila.fecha_hora,
+                    "usuario": fila.usuario.username,
+                    "direccion_ip": fila.direccion_ip,
+                    "accion": fila.accion,
+                    "detalle": fila.detalle,
+                }
+                for fila in filas
+            ]
+        )

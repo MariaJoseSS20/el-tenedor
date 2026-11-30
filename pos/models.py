@@ -37,7 +37,7 @@ from django.utils import timezone
 
 class CustomUser(AbstractUser):
 
-    """Usuario del sistema con rol de negocio (Administrador o Cajero)."""
+    """Usuario del sistema con rol de negocio."""
 
 
 
@@ -46,6 +46,12 @@ class CustomUser(AbstractUser):
         ADMINISTRADOR = "administrador", "Administrador"
 
         CAJERO = "cajero", "Cajero"
+
+        TRABAJADOR = "trabajador", "Trabajador"
+
+        COCINA = "cocina", "Cocina"
+
+        COPROPIETARIO = "copropietario", "Copropietario"
 
 
 
@@ -57,7 +63,7 @@ class CustomUser(AbstractUser):
 
         default=Rol.CAJERO,
 
-        help_text="Define permisos: Cajero (ventas) vs Administrador (CRUD total).",
+        help_text="Administrador, cajero, trabajador, cocina o copropietario.",
 
     )
 
@@ -90,6 +96,56 @@ class CustomUser(AbstractUser):
     def es_cajero(self):
 
         return self.rol == self.Rol.CAJERO
+
+
+
+    @property
+
+    def es_trabajador(self):
+
+        return self.rol == self.Rol.TRABAJADOR
+
+
+
+    @property
+
+    def es_cocina(self):
+
+        return self.rol == self.Rol.COCINA
+
+
+
+    @property
+
+    def es_copropietario(self):
+
+        return self.rol == self.Rol.COPROPIETARIO
+
+
+
+    @property
+
+    def puede_anular(self):
+
+        return self.rol in (self.Rol.ADMINISTRADOR, self.Rol.COPROPIETARIO)
+
+
+
+    @property
+
+    def opera_atencion(self):
+
+        return self.rol in (
+
+            self.Rol.ADMINISTRADOR,
+
+            self.Rol.CAJERO,
+
+            self.Rol.TRABAJADOR,
+
+            self.Rol.COPROPIETARIO,
+
+        )
 
 
 
@@ -869,3 +925,32 @@ class DetallePedido(models.Model):
     def __str__(self):
 
         return f"{self.cantidad} x {self.producto.nombre}"
+
+
+class Bitacora(models.Model):
+    """Traza de un rechazo. La venta es opcional: el cierre de caja no tiene pedido."""
+
+    fecha_hora = models.DateTimeField(auto_now_add=True)
+    usuario = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="bitacoras",
+    )
+    direccion_ip = models.GenericIPAddressField()
+    accion = models.CharField(max_length=40)
+    detalle = models.CharField(max_length=255, blank=True, default="")
+    venta = models.ForeignKey(
+        "Venta",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="bitacoras",
+    )
+
+    class Meta:
+        ordering = ["-fecha_hora"]
+        verbose_name = "bitácora"
+        verbose_name_plural = "bitácoras"
+
+    def __str__(self):
+        return f"{self.accion} — {self.usuario}"

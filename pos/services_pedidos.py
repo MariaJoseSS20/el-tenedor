@@ -49,7 +49,11 @@ def notas_pedido_para_venta(pedido: Pedido) -> str:
         parts.append(f"Dirección: {pedido.direccion}")
     if pedido.notas:
         parts.append(pedido.notas)
-    parts.append("Pagado con Webpay")
+    parts.append(
+        "Pago en tienda"
+        if pedido.metodo_pago == Pedido.MetodoPago.TIENDA
+        else "Pagado con Webpay"
+    )
     return " || ".join(parts)
 
 
@@ -114,7 +118,13 @@ def iniciar_pago_webpay(pedido: Pedido, return_url: str) -> dict:
 
 
 @transaction.atomic
-def crear_venta_desde_pedido(pedido: Pedido) -> Venta:
+def crear_venta_desde_pedido(
+    pedido: Pedido,
+    *,
+    metodo_pago: str | None = None,
+    cajero: CustomUser | None = None,
+    nuevo_estado: str | None = None,
+) -> Venta:
     if pedido.venta_id:
         return pedido.venta
 
@@ -124,11 +134,17 @@ def crear_venta_desde_pedido(pedido: Pedido) -> Venta:
             {"detail": "La caja del día ya está cerrada; no se puede confirmar el pago."}
         )
 
+    metodo = metodo_pago or (
+        Venta.MetodoPago.EFECTIVO
+        if pedido.metodo_pago == Pedido.MetodoPago.TIENDA
+        else Venta.MetodoPago.WEBPAY
+    )
+
     venta = Venta.objects.create(
         client_uuid=uuid.uuid4(),
-        cajero=usuario_pedidos_web(),
+        cajero=cajero or usuario_pedidos_web(),
         fecha_hora=ahora,
-        metodo_pago=Venta.MetodoPago.WEBPAY,
+        metodo_pago=metodo,
         tipo_entrega=pedido.tipo_entrega,
         cobro_delivery=pedido.cobro_delivery,
         estado=Venta.Estado.COMPLETADA,
@@ -150,7 +166,7 @@ def crear_venta_desde_pedido(pedido: Pedido) -> Venta:
     venta.total = total_detalles + (pedido.cobro_delivery or Decimal("0.00"))
     venta.save(update_fields=["total"])
     pedido.venta = venta
-    pedido.estado = Pedido.Estado.PAGADO
+    pedido.estado = nuevo_estado or Pedido.Estado.PAGADO
     pedido.save(update_fields=["venta", "estado", "actualizado_en"])
     return venta
 

@@ -3,7 +3,14 @@
  * 1 salsa incluida por unidad; cada salsa extra = $800.
  */
 
-export const SALSAS_SHAWARMA = ["Ajo", "Merkén", "Cilantro", "Ciboulette"];
+export const SALSAS_SHAWARMA = [
+  "Ajo",
+  "Merkén",
+  "Cilantro",
+  "Ciboulette",
+  "Picante",
+  "Mostaza miel",
+];
 export const PRECIO_SALSA_EXTRA = 800;
 
 /** Elección de masa (mismo precio). */

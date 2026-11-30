@@ -6,8 +6,11 @@ from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
 from .views import (
+    BitacoraListView,
     CajaDiariaViewSet,
     CartaView,
+    ComandaCreateView,
+    ComandaDetailView,
     HorarioPedidosConfigView,
     HorarioPedidosView,
     InventarioViewSet,
@@ -49,5 +52,8 @@ urlpatterns = [
     # Sync offline: recibe un array de ventas guardadas en IndexedDB.
     path("sync-ventas/", SyncVentasView.as_view(), name="sync-ventas"),
     path("reportes/diario/", ReporteDiarioView.as_view(), name="reporte-diario"),
+    path("comandas/", ComandaCreateView.as_view(), name="comanda-create"),
+    path("comandas/<int:pk>/", ComandaDetailView.as_view(), name="comanda-detail"),
+    path("bitacora/", BitacoraListView.as_view(), name="bitacora"),
     path("", include(router.urls)),
 ]

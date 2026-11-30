@@ -402,17 +402,9 @@ function renderLogin() {
         </div>
         <button class="btn btn-primary" type="submit">Entrar</button>
         <p class="error" id="login-error" hidden></p>
-        <p class="auth-switch">
-          ¿No tienes cuenta?
-          <button type="button" class="linkish" id="go-register">Registrarse</button>
-        </p>
       </form>
     </section>
   `;
-  document.getElementById("go-register").addEventListener("click", () => {
-    state.authScreen = "register";
-    render();
-  });
   document.getElementById("login-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const err = document.getElementById("login-error");
