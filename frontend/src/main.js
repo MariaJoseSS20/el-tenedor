@@ -3057,6 +3057,7 @@ function renderEgresos() {
           ? `
             <div class="stats">
               <div class="stat">
+                <div class="label">Ventas en efectivo</div>
                 <div class="value">${money(e.total_efectivo)}</div>
               </div>
               <div class="stat">
