@@ -1,10 +1,33 @@
-/**
- * Personalización de shawarmas (masa + ingredientes + salsas).
- * 1 salsa incluida por unidad; cada salsa extra = $800.
- */
+/** Opciones configurables desde la administración de Carta. */
+export function esOpcionShawarma(producto) {
+  return ["salsas_shawarma", "extras_shawarma"].includes(producto.categoria);
+}
 
-export const SALSAS_SHAWARMA = ["Ajo", "Merkén", "Cilantro", "Ciboulette"];
-export const PRECIO_SALSA_EXTRA = 800;
+export function opcionesShawarma(productos, categoria) {
+  return productos.filter((p) => p.categoria === categoria && p.estado !== "inactivo");
+}
+
+export function toggleOpcionShawarma(seleccion, opciones, id) {
+  const opcion = opciones.find((p) => String(p.id) === id);
+  if (!opcion) return seleccion;
+  return seleccion.includes(opcion)
+    ? seleccion.filter((p) => p !== opcion)
+    : [...seleccion, opcion];
+}
+
+export function adicionalesShawarma(config) {
+  return [...config.salsas.slice(1), ...config.extras];
+}
+
+export function detallesAdicionalesShawarma(linea) {
+  return (linea.adicionalesShawarma || []).map((opcion) => ({
+    producto: opcion.id,
+    cantidad: linea.cantidad,
+    nombre: opcion.nombre,
+    precio: Number(opcion.precio),
+    notas: `Extra de ${linea.nombre}`,
+  }));
+}
 
 /** Elección de masa (mismo precio). */
 export const MASAS_SHAWARMA = [
@@ -54,14 +77,11 @@ export function parseIngredientesShawarma(producto) {
   return { fijos, eligeProteina, proteinaOpciones: PROTEINA_OPCIONES };
 }
 
-export function extrasSalsaCount(salsasSeleccionadas) {
-  const n = (salsasSeleccionadas || []).length;
-  return Math.max(0, n - 1);
-}
-
-export function precioUnitarioShawarma(precioBase, salsasSeleccionadas) {
-  const base = Number(precioBase) || 0;
-  return base + extrasSalsaCount(salsasSeleccionadas) * PRECIO_SALSA_EXTRA;
+export function precioUnitarioShawarma(config) {
+  return adicionalesShawarma(config).reduce(
+    (total, opcion) => total + Number(opcion.precio),
+    Number(config.producto.precio)
+  );
 }
 
 export function labelShawarmaLinea({ ingredientes, proteina, salsas, extras, masa }) {

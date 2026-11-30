@@ -148,9 +148,19 @@ class ProductoAdmin(MontosMixin, admin.ModelAdmin):
 
 @admin.register(Inventario)
 class InventarioAdmin(admin.ModelAdmin):
-    list_display = ("nombre", "cantidad", "ultima_actualizacion")
+    list_display = ("nombre", "peso_kg", "ultima_actualizacion")
+    fields = ("nombre", "peso_kg", "notas", "ultima_actualizacion")
     search_fields = ("nombre",)
     readonly_fields = ("ultima_actualizacion",)
+
+    def get_queryset(self, request):
+        return super().get_queryset(request).filter(peso_kg__isnull=False)
+
+    def get_form(self, request, obj=None, **kwargs):
+        form = super().get_form(request, obj, **kwargs)
+        if "peso_kg" in form.base_fields:
+            form.base_fields["peso_kg"].required = True
+        return form
 
 
 @admin.register(Venta)

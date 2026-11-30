@@ -454,16 +454,11 @@ class ZonasDeliveryPublicasView(APIView):
 
 class InventarioViewSet(viewsets.ModelViewSet):
     """
-    Inventario de empaques del local.
-
-    Cajero: solo lectura.
-    Administrador: puede agregar, editar y eliminar empaques.
-
-    Cada registro contiene el nombre del empaque, la cantidad de
-    unidades disponibles y notas opcionales.
+    Inventario manual de insumos por peso.
+    La edición está reservada al perfil administrador.
     """
 
-    queryset = Inventario.objects.all()
+    queryset = Inventario.objects.filter(peso_kg__isnull=False)
     serializer_class = InventarioSerializer
     permission_classes = [LecturaTodosEscrituraAdmin]
 
@@ -802,6 +797,11 @@ class SyncVentasView(APIView):
                                 }
 
                             )
+
+                        if not producto.promocion_vigente(fecha):
+                            raise serializers.ValidationError({
+                                "detalles": f"La promoción «{producto.nombre}» no estaba vigente al registrar la venta."
+                            })
 
                     venta = Venta.objects.create(
 
@@ -1220,7 +1220,11 @@ class CartaView(APIView):
 
         )
 
-        return Response(CartaProductoSerializer(qs, many=True).data)
+        if request.query_params.get("promociones") == "1":
+            qs = qs.filter(categoria=Producto.Categoria.PROMOCIONES)
+        momento = timezone.now()
+        vigentes = [producto for producto in qs if producto.promocion_vigente(momento)]
+        return Response(CartaProductoSerializer(vigentes, many=True).data)
 
 
 class HorarioPedidosView(APIView):

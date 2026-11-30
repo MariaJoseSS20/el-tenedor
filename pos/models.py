@@ -26,6 +26,7 @@ from django.conf import settings
 from django.contrib.auth.models import AbstractUser
 
 from django.core.exceptions import ValidationError
+from django.core.validators import MinValueValidator
 
 from django.db import models
 
@@ -110,6 +111,9 @@ class Producto(models.Model):
         PAPAS = "papas", "Papas fritas"
 
         SHAWARMAS = "shawarmas", "Shawarmas"
+        SALSA_SHAWARMA = "salsas_shawarma", "Salsas de shawarma"
+        EXTRA_SHAWARMA = "extras_shawarma", "Extras de shawarma"
+        PROMOCIONES = "promociones", "Promociones"
 
         TABLAS = "tablas", "Tablas"
         ROLLS = "rolls", "Arma tu Roll"
@@ -142,6 +146,12 @@ class Producto(models.Model):
     precio = models.DecimalField(max_digits=10, decimal_places=2)
 
     categoria = models.CharField(max_length=20, choices=Categoria.choices)
+
+    imagen = models.TextField(blank=True, default="")
+    promo_dias = models.JSONField(default=list, blank=True)
+    promo_desde = models.TimeField(null=True, blank=True)
+    promo_hasta = models.TimeField(null=True, blank=True)
+    promo_fin = models.DateField(null=True, blank=True)
 
     codigo_barras = models.CharField(
 
@@ -187,16 +197,24 @@ class Producto(models.Model):
 
         return f"{self.nombre} (${self.precio})"
 
+    def promocion_vigente(self, momento=None):
+        if self.categoria != self.Categoria.PROMOCIONES:
+            return True
+        local = timezone.localtime(momento or timezone.now(), timezone.get_default_timezone())
+        if self.promo_fin and local.date() > self.promo_fin:
+            return False
+        if self.promo_dias and local.weekday() not in self.promo_dias:
+            return False
+        if self.promo_desde is None or self.promo_hasta is None:
+            return self.promo_desde is None and self.promo_hasta is None
+        return self.promo_desde <= local.time() < self.promo_hasta
+
 
 
 
 class Inventario(models.Model):
     """
-    Registro de inventario de empaques utilizados por el local.
-
-    Los empaques se registran manualmente y no dependen de los
-    productos del menú. La cantidad puede modificarse para mantener
-    actualizado el stock disponible.
+    Registro manual de existencias de insumos por peso.
     """
 
     nombre = models.CharField(
@@ -209,6 +227,9 @@ class Inventario(models.Model):
         default=0,
         help_text="Cantidad de unidades disponibles.",
     )
+
+    # Los registros anteriores conservan sus unidades originales.
+    peso_kg = models.DecimalField(max_digits=10, decimal_places=3, null=True, blank=True, validators=[MinValueValidator(0)])
 
     notas = models.TextField(
         blank=True,
@@ -223,7 +244,9 @@ class Inventario(models.Model):
         verbose_name_plural = "inventarios"
 
     def __str__(self):
-        return f"{self.nombre} — {self.cantidad} unidades"
+        if self.peso_kg is None:
+            return self.nombre
+        return f"{self.nombre} — {self.peso_kg} kg"
 
 
 class ZonaDelivery(models.Model):

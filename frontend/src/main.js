@@ -11,14 +11,17 @@ import {
 import { countPendingSales, savePendingSale } from "./db.js";
 import { escapeHtml } from "./dom.js";
 import { syncPendingSales, watchConnectivity } from "./sync.js";
+import { promocionVigente, promocionesVencidas } from "./promociones.js";
 import { esTabla, labelRoll, rollsDeTabla } from "./tablas.js";
 import {
   MASAS_SHAWARMA,
   MASA_DEFAULT,
-  SALSAS_SHAWARMA,
-  PRECIO_SALSA_EXTRA,
+  adicionalesShawarma,
+  detallesAdicionalesShawarma,
+  esOpcionShawarma,
+  opcionesShawarma,
+  toggleOpcionShawarma,
   esShawarma,
-  extrasSalsaCount,
   labelShawarmaLinea,
   parseIngredientesShawarma,
   precioUnitarioShawarma,
@@ -133,7 +136,6 @@ tipo_entrega: "retiro",
   reporteFecha: fechaLocalHoy(),
   reporte: null,
   /** Confirmación salsa extra: { salsa } */
-  confirmSalsa: null,
   toast: null,
   cliente_nombre:"",
   paga_con: "",
@@ -192,6 +194,7 @@ const CATEGORIAS = [
   ["picoteo", "Para picar"],
   ["papas", "Papas"],
   ["shawarmas", "Shawarmas"],
+  ["promociones", "Promociones"],
   ["tablas", "Tablas"],
   ["rolls", "Arma tu Roll"],
   ["gohan", "Arma tu Gohan"],
@@ -202,6 +205,8 @@ const CATEGORIAS = [
 const CATEGORIAS_PRODUCTO = [
   ...CATEGORIAS.filter(([id]) => id !== "todas"),
   ["agregados", "Agregados"],
+  ["salsas_shawarma", "Salsas de shawarma"],
+  ["extras_shawarma", "Extras de shawarma"],
 ];
 
 function labelCategoria(id) {
@@ -218,6 +223,7 @@ function productosParaCarta() {
     (p) =>
       p.estado === "activo" &&
       p.categoria !== "agregados" &&
+      !esOpcionShawarma(p) &&
       !esProductoOcultoRoll(p) &&
       !esProductoOcultoGohan(p)
   );
@@ -558,8 +564,8 @@ function renderCartLines() {
           <div class="cart-line-cat">${escapeHtml(l.categoria || "")}</div>
           <strong>${escapeHtml(l.nombre)}</strong>
           ${
-            l.descripcion && !l.rolls?.length && !l.nota
-              ? `<p class="cart-line-desc">${escapeHtml(l.descripcion)}</p>`
+            l.descripcion && (l.categoria === "promociones" || (!l.rolls?.length && !l.nota))
+              ? `<p class="cart-line-desc ${l.categoria === "promociones" ? "promo-descripcion" : ""}">${escapeHtml(l.descripcion)}</p>`
               : ""
           }
           ${
@@ -606,10 +612,10 @@ function renderCartLines() {
               ? `<p class="cart-line-desc">Salsas: ${escapeHtml(l.salsas.join(", "))}</p>`
               : ""
           }
-          <div class="cart-line-meta">${money(l.precio)} c/u</div>
-          <div class="qty">
+          <div class="cart-line-meta">${money(l.precio)} ${l.categoria === "promociones" ? "por promoción" : "c/u"}</div>
+          <div class="qty" role="group" aria-label="${l.categoria === "promociones" ? "Cantidad de promociones" : "Cantidad"}">
             <button type="button" data-dec="${i}" aria-label="Menos">−</button>
-            <span>${l.cantidad}</span>
+            <span>${l.cantidad}${l.categoria === "promociones" ? (l.cantidad === 1 ? " promoción" : " promociones") : ""}</span>
             <button type="button" data-inc="${i}" aria-label="Más">+</button>
           </div>
         </div>
@@ -798,32 +804,6 @@ function renderCartCheckoutFields() {
   `;
 }
 
-function renderConfirmSalsa() {
-  const c = state.confirmSalsa;
-  if (!c) return "";
-  return confirmSalsaHtml(c);
-}
-
-function confirmSalsaHtml(c) {
-  return `
-    <div class="pedido-overlay" id="confirm-salsa-overlay" role="dialog" aria-modal="true">
-      <div class="pedido-modal add-modal">
-        <div class="pedido-modal-body add-modal-body" style="padding-top:18px">
-          <p class="confirm-msg">
-            Ya tienes 1 salsa incluida.<br />
-            <strong>${escapeHtml(c.salsa)}</strong> extra cuesta <strong>${money(PRECIO_SALSA_EXTRA)}</strong>.
-          </p>
-          <p class="tabla-hint" style="margin:8px 0 14px">¿La agregás?</p>
-          <div class="add-qty-row">
-            <button type="button" class="btn btn-ghost" id="btn-salsa-no" style="width:auto;flex:1">No</button>
-            <button type="button" class="btn btn-add" id="btn-salsa-si" style="width:auto;flex:1">Sí</button>
-          </div>
-        </div>
-      </div>
-    </div>
-  `;
-}
-
 function syncIngToggleEl(btn, incluido, nombre) {
   const wrap = btn.closest(".ing-plain");
   if (wrap) wrap.classList.toggle("is-off", !incluido);
@@ -845,9 +825,9 @@ function syncChoiceBox(btn, on) {
 function syncShawarmaPrecio() {
   const cfg = state.shawarmaConfig;
   if (!cfg) return;
-  const salsasSel = SALSAS_SHAWARMA.filter((s) => cfg.salsas[s]);
-  const extras = extrasSalsaCount(salsasSel);
-  const unit = precioUnitarioShawarma(cfg.producto.precio, salsasSel);
+  const salsasSel = cfg.salsas.map((opcion) => opcion.nombre);
+  const extras = Math.max(0, salsasSel.length - 1);
+  const unit = precioUnitarioShawarma(cfg);
   const cant = cfg.cantidad || 1;
   const el = document.getElementById("shawarma-precio");
   if (el) {
@@ -871,8 +851,13 @@ function syncProteinaUI() {
 function syncSalsaUI() {
   const cfg = state.shawarmaConfig;
   if (!cfg) return;
-  document.querySelectorAll("[data-salsa-btn]").forEach((btn) => {
-    syncChoiceBox(btn, Boolean(cfg.salsas[btn.dataset.salsaBtn]));
+  document.querySelectorAll("[data-salsa-btn], [data-extra-shawarma]").forEach((btn) => {
+    const seleccion = btn.dataset.salsaBtn ? cfg.salsas : cfg.extras;
+    const id = btn.dataset.salsaBtn || btn.dataset.extraShawarma;
+    const opcion = (btn.dataset.salsaBtn ? cfg.opcionesSalsa : cfg.opcionesExtras)
+      .find((p) => String(p.id) === id);
+    syncChoiceBox(btn, seleccion.includes(opcion));
+    btn.querySelector(".shawarma-opcion-label").textContent = `${opcion.nombre} · ${cfg.salsas[0] === opcion ? "Incluida" : money(opcion.precio)}`;
   });
   syncShawarmaPrecio();
 }
@@ -911,8 +896,8 @@ function resetShawarmaConfigDefaults(cfg) {
   });
   cfg.proteina = null;
   cfg.masa = MASA_DEFAULT;
-  cfg.salsas = Object.fromEntries(SALSAS_SHAWARMA.map((s) => [s, false]));
-  cfg.salsas.Ajo = true;
+  cfg.salsas = cfg.opcionesSalsa.slice(0, 1);
+  cfg.extras = [];
   cfg.cantidad = 1;
 }
 
@@ -924,13 +909,7 @@ function syncMasaUI() {
   });
 }
 
-function hideConfirmSalsa() {
-  state.confirmSalsa = null;
-  document.getElementById("confirm-salsa-overlay")?.remove();
-}
-
 function cerrarShawarmaModal() {
-  hideConfirmSalsa();
   state.shawarmaConfig = null;
   render();
 }
@@ -952,7 +931,6 @@ function abrirRollModal() {
   };
   state.tablaConfig = null;
   state.shawarmaConfig = null;
-  state.confirmSalsa = null;
   state.addModal = null;
   state.cartOpen = false;
   render();
@@ -1153,7 +1131,6 @@ function abrirGohanModal() {
   state.tablaConfig = null;
   state.shawarmaConfig = null;
   state.rollConfig = null;
-  state.confirmSalsa = null;
   state.addModal = null;
   state.cartOpen = false;
   render();
@@ -1325,34 +1302,13 @@ function renderGohanModal() {
   `;
 }
 
-function showConfirmSalsa(salsa) {
-  state.confirmSalsa = { salsa };
-  document.getElementById("confirm-salsa-overlay")?.remove();
-  const wrap = document.createElement("div");
-  wrap.innerHTML = confirmSalsaHtml(state.confirmSalsa);
-  const overlay = wrap.firstElementChild;
-  document.getElementById("app")?.appendChild(overlay);
-  document.getElementById("btn-salsa-si")?.addEventListener("click", () => {
-    if (!state.shawarmaConfig || !state.confirmSalsa) return;
-    state.shawarmaConfig.salsas[state.confirmSalsa.salsa] = true;
-    hideConfirmSalsa();
-    syncSalsaUI();
-  });
-  document.getElementById("btn-salsa-no")?.addEventListener("click", () => {
-    hideConfirmSalsa();
-  });
-  overlay.addEventListener("click", (e) => {
-    if (e.target.id === "confirm-salsa-overlay") hideConfirmSalsa();
-  });
-}
-
 function renderShawarmaModal() {
   const cfg = state.shawarmaConfig;
   if (!cfg) return "";
   const p = cfg.producto;
-  const salsasSel = SALSAS_SHAWARMA.filter((s) => cfg.salsas[s]);
-  const extras = extrasSalsaCount(salsasSel);
-  const unit = precioUnitarioShawarma(p.precio, salsasSel);
+  const salsasSel = cfg.salsas.map((opcion) => opcion.nombre);
+  const extras = Math.max(0, salsasSel.length - 1);
+  const unit = precioUnitarioShawarma(cfg);
   const cant = cfg.cantidad || 1;
 
   return `
@@ -1432,17 +1388,26 @@ function renderShawarmaModal() {
           </div>
           <div class="opt-block">
             <p class="tabla-hint">
-              <strong>Salsas</strong> · 1 incluida · extras ${money(PRECIO_SALSA_EXTRA)} c/u
+              <strong>Salsas</strong> · La primera selección está incluida
             </p>
             <div class="opt-row-plain">
-              ${SALSAS_SHAWARMA.map(
-                (s, i) => `
-                ${i ? `<span class="opt-sep" aria-hidden="true">·</span>` : ""}
-                <button type="button" class="opt-plain opt-choice ${cfg.salsas[s] ? "is-on" : ""}" data-salsa-btn="${escapeHtml(s)}" role="checkbox" aria-checked="${cfg.salsas[s] ? "true" : "false"}">
-                  <span class="opt-box" aria-hidden="true">${cfg.salsas[s] ? "✓" : ""}</span>
-                  ${escapeHtml(s)}
-                </button>`
-              ).join("")}
+              ${cfg.opcionesSalsa.map((p) => `
+                <button type="button" class="opt-plain opt-choice ${cfg.salsas.includes(p) ? "is-on" : ""}" data-salsa-btn="${p.id}" role="checkbox" aria-checked="${cfg.salsas.includes(p)}">
+                  <span class="opt-box" aria-hidden="true">${cfg.salsas.includes(p) ? "✓" : ""}</span>
+                  <span class="shawarma-opcion-label">${escapeHtml(p.nombre)} · ${cfg.salsas[0] === p ? "Incluida" : money(p.precio)}</span>
+                </button>
+              `).join("")}
+            </div>
+          </div>
+          <div class="opt-block">
+            <p class="tabla-hint"><strong>Extras</strong></p>
+            <div class="opt-row-plain">
+              ${cfg.opcionesExtras.map((p) => `
+                <button type="button" class="opt-plain opt-choice ${cfg.extras.includes(p) ? "is-on" : ""}" data-extra-shawarma="${p.id}" role="checkbox" aria-checked="${cfg.extras.includes(p)}">
+                  <span class="opt-box" aria-hidden="true">${cfg.extras.includes(p) ? "✓" : ""}</span>
+                  <span class="shawarma-opcion-label">${escapeHtml(p.nombre)} · ${money(p.precio)}</span>
+                </button>
+              `).join("")}
             </div>
           </div>
           <div class="field add-qty-field" style="margin-top:14px">
@@ -1580,12 +1545,10 @@ function renderPedidoModal() {
           </div>
           <button type="button" class="modal-x" id="btn-cerrar-pedido" aria-label="Cerrar">×</button>
         </header>
-        <div class="pedido-modal-body">
+        <div class="pedido-modal-body pedido-scroll" tabindex="0" aria-label="Detalle y cobro del pedido">
           ${renderCartLines()}
-        </div>
-        <footer class="pedido-modal-foot">
           ${renderCartCheckoutFields()}
-        </footer>
+        </div>
       </div>
     </div>
   `;
@@ -1604,11 +1567,12 @@ function renderAddModal() {
         <header class="pedido-modal-head add-modal-head">
           <div class="add-modal-title">
             <span class="add-modal-name">${escapeHtml(p.nombre)}</span>
-            <span class="add-modal-price">${money(unit)}</span>
+            <span class="add-modal-price">${money(unit)}${p.categoria === "promociones" ? " por promoción" : ""}</span>
           </div>
           <button type="button" class="modal-x" id="btn-cerrar-add" aria-label="Cerrar">×</button>
         </header>
         <div class="pedido-modal-body add-modal-body">
+          ${p.categoria === "promociones" && p.descripcion ? `<p class="promo-descripcion">${escapeHtml(p.descripcion)}</p>` : ""}
           ${
             esCeviche
               ? `<label class="opt-plain ${conPalta ? "is-on" : ""}" style="display:inline-flex;align-items:center;gap:6px;margin-bottom:12px;cursor:pointer">
@@ -1617,7 +1581,7 @@ function renderAddModal() {
                 </label>`
               : ""
           }
-          <label class="add-qty-label" for="add-cantidad">Cantidad</label>
+          <label class="add-qty-label" for="add-cantidad">${p.categoria === "promociones" ? "Cantidad de promociones" : "Cantidad"}</label>
           <div class="add-qty-row">
             <div class="add-qty">
               <button type="button" id="btn-add-dec" aria-label="Menos">−</button>
@@ -1653,22 +1617,25 @@ function renderPos() {
           ${filtered
             .map(
               (p) => `
-            <article class="product">
+            <article class="product" ${p.categoria === "promociones" ? `data-promocion="${p.id}" ${promocionVigente(p) ? "" : "hidden"}` : ""}>
               <div>
+                ${imagenProducto(p)}
                 <div class="cat">${escapeHtml(esGohan(p) ? "Arma tu Gohan" : p.categoria)}</div>
                 <h3>${escapeHtml(esGohan(p) ? "Arma tu Gohan" : p.nombre)}</h3>
-                ${p.descripcion ? `<p class="desc">${escapeHtml(p.descripcion)}</p>` : ""}
+                ${p.descripcion ? `<p class="desc ${p.categoria === "promociones" ? "promo-descripcion" : ""}">${escapeHtml(p.descripcion)}</p>` : ""}
               </div>
               <div class="product-foot">
                 <span class="price-tag">${p._virtualRoll ? `Desde ${money(p.precio)}` : money(p.precio)}</span>
-                <button type="button" class="btn-cart-add" data-add="${p.id}" aria-label="Agregar al pedido" title="Agregar al pedido">
+                ${p.categoria === "promociones" ?
+                  `<button type="button" class="btn btn-ghost btn-tiny" data-add="${p.id}">Aplicar promoción</button>` :
+                  `<button type="button" class="btn-cart-add" data-add="${p.id}" aria-label="Agregar al pedido" title="Agregar al pedido">
                   <svg class="icon-cart" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                     <circle cx="9" cy="20" r="1.4" fill="currentColor" stroke="none"/>
                     <circle cx="18" cy="20" r="1.4" fill="currentColor" stroke="none"/>
                     <path d="M3 4h2l2.4 11.2a1.5 1.5 0 0 0 1.5 1.2h8.3a1.5 1.5 0 0 0 1.5-1.2L20 8H7"/>
                   </svg>
                   <span class="cart-plus" aria-hidden="true">+</span>
-                </button>
+                </button>`}
               </div>
             </article>
           `
@@ -1698,7 +1665,6 @@ function renderPos() {
     ${renderGohanModal()}
     ${renderAddModal()}
     ${renderPostCobroModal()}
-    ${renderConfirmSalsa()}
   `;
 }
 
@@ -1960,6 +1926,12 @@ function stopPedidosPolling() {
   }
 }
 
+function imagenProducto(producto) {
+  return producto.imagen
+    ? `<img class="foto-producto" src="${escapeHtml(producto.imagen)}" alt="" loading="lazy" />`
+    : "";
+}
+
 function renderInventario() {
   const isAdmin = state.user?.rol === "administrador";
 
@@ -1986,12 +1958,12 @@ function renderInventario() {
                 ? `<input
                     type="number"
                     id="cantidad-inv-${i.id}"
-                    value="${Number(i.cantidad) || 0}"
+                    value="${escapeHtml(i.peso_kg)}"
                     min="0"
-                    step="1"
+                    step="0.001"
                     style="width:110px"
                   />`
-                : `${Number(i.cantidad) || 0} unidades`
+                : escapeHtml(i.peso_kg)
             }
           </td>
 
@@ -2042,10 +2014,10 @@ function renderInventario() {
 
   return `
     <section class="panel">
-      <h2>Inventario de empaques</h2>
+      <h2>Inventario</h2>
 
       <p class="sub">
-        Registro manual de empaques y unidades disponibles.
+        Registro manual de insumos por peso.
       </p>
 
       ${
@@ -2057,22 +2029,22 @@ function renderInventario() {
               style="align-items:end"
             >
               <div class="field" style="margin:0;flex:1;min-width:200px">
-                <label for="nombre-inv">Empaque</label>
+                <label for="nombre-inv">Insumo</label>
                 <input
                   id="nombre-inv"
                   type="text"
-                  placeholder="Ej. Caja sushi C-10"
+                  placeholder="Ej. Arroz"
                   required
                 />
               </div>
 
               <div class="field" style="margin:0;min-width:150px">
-                <label for="cantidad-inv">Unidades</label>
+                <label for="cantidad-inv">Peso (kg)</label>
                 <input
                   id="cantidad-inv"
                   type="number"
                   min="0"
-                  step="1"
+                  step="0.001"
                   value="0"
                   required
                 />
@@ -2103,8 +2075,8 @@ function renderInventario() {
         <table class="table">
           <thead>
             <tr>
-              <th>Empaque</th>
-              <th>Unidades</th>
+              <th>Insumo</th>
+              <th>Peso (kg)</th>
               <th>Notas</th>
               <th>Acciones</th>
             </tr>
@@ -2116,7 +2088,7 @@ function renderInventario() {
               `
                 <tr>
                   <td colspan="4" class="muted">
-                    Inventario de empaques vacío.
+                    Aún no hay registros de inventario.
                   </td>
                 </tr>
               `
@@ -2829,7 +2801,7 @@ function renderProductoModal() {
           <button type="button" class="modal-x" id="btn-cerrar-producto" aria-label="Cerrar">×</button>
         </header>
         <form id="form-producto">
-          <div class="pedido-modal-body">
+          <div class="pedido-modal-body pedido-scroll" tabindex="0" aria-label="Datos del producto">
             <div class="field">
               <label for="prod-nombre">Nombre</label>
               <input id="prod-nombre" required maxlength="150" value="${escapeHtml(f.nombre)}" placeholder="Ej. Gyozas (5u)" />
@@ -2840,9 +2812,14 @@ function renderProductoModal() {
                 f.descripcion || ""
               )}</textarea>
             </div>
+            <div class="field">
+              <label for="prod-imagen">Adjuntar imagen (JPG, PNG o WebP, hasta 1 MB)</label>
+              <input id="prod-imagen" type="file" accept="image/jpeg,image/png,image/webp" />
+              ${f.imagen ? '<label><input type="checkbox" id="prod-quitar-imagen" /> Quitar imagen actual</label>' : ''}
+            </div>
             <div class="horario-times" style="margin-bottom:14px">
               <div class="field" style="margin:0">
-                <label for="prod-precio">Precio (CLP)</label>
+                <label for="prod-precio">Precio final (CLP)</label>
                 <input id="prod-precio" type="number" min="1" step="1" inputmode="numeric" required value="${escapeHtml(
                   precioInputClp(f.precio)
                 )}" placeholder="5000" />
@@ -2859,6 +2836,30 @@ function renderProductoModal() {
                 </select>
               </div>
             </div>
+            <fieldset id="promo-calendario" class="promo-calendario" ${f.categoria === "promociones" ? "" : "hidden"}>
+              <legend>Vigencia de la promoción</legend>
+              <p class="sub">Hora de Punta Arenas. Si no marcas días, aplica todos los días.</p>
+              <div class="promo-dias">
+                ${["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"].map((dia, index) => `
+                  <label><input type="checkbox" name="promo-dias" value="${index}" ${f.promo_dias?.includes(index) ? "checked" : ""} /> ${dia}</label>
+                `).join("")}
+              </div>
+              <div class="horario-times">
+                <div class="field">
+                  <label for="promo-desde">Hora de inicio</label>
+                  <input type="time" id="promo-desde" value="${escapeHtml(f.promo_desde || "")}" />
+                </div>
+                <div class="field">
+                  <label for="promo-hasta">Hora de término</label>
+                  <input type="time" id="promo-hasta" value="${escapeHtml(f.promo_hasta || "")}" />
+                </div>
+              </div>
+              <div class="field">
+                <label for="promo-fin">Último día de vigencia (opcional)</label>
+                <input type="date" id="promo-fin" value="${escapeHtml(f.promo_fin || "")}" />
+              </div>
+              <p class="sub">Deja ambas horas vacías para que aplique todo el día.</p>
+            </fieldset>
             <div class="field">
               <span class="field-label">Visibilidad</span>
               <label class="prod-visible-box" for="prod-visible">
@@ -2945,7 +2946,7 @@ function renderCartaAdmin() {
         <div class="field" style="margin:0;min-width:180px">
           <label for="carta-filtro">Categoría</label>
           <select id="carta-filtro">
-            ${CATEGORIAS.map(
+            ${[["todas", "Todas"], ...CATEGORIAS_PRODUCTO].map(
               ([id, label]) =>
                 `<option value="${id}" ${state.cartaFiltro === id ? "selected" : ""}>${escapeHtml(
                   label
@@ -2993,7 +2994,10 @@ function render() {
   if (state.view === "caja") content = renderCaja();
   if (state.view === "reportes") content = renderReportes();
 
+  const scrollPedido = document.querySelector("#pedido-overlay .pedido-scroll")?.scrollTop ?? 0;
   app.innerHTML = shell(content);
+  const pedido = document.querySelector("#pedido-overlay .pedido-scroll");
+  if (pedido) pedido.scrollTop = scrollPedido;
   bindShell();
 }
 
@@ -3094,6 +3098,11 @@ function bindShell() {
       const id = Number(rawId);
       const p = state.productos.find((x) => x.id === id);
       if (!p) return;
+      if (!promocionVigente(p)) {
+        render();
+        toast("La promoción ya no está vigente.", true);
+        return;
+      }
 
       // Tablas: modal de personalización → Agregar desde ahí
       if (esTabla(p)) {
@@ -3114,7 +3123,6 @@ function bindShell() {
         state.shawarmaConfig = null;
         state.rollConfig = null;
         state.gohanConfig = null;
-        state.confirmSalsa = null;
         state.addModal = null;
         state.cartOpen = false;
         render();
@@ -3129,8 +3137,7 @@ function bindShell() {
       // Shawarmas: ingredientes + salsas
       if (esShawarma(p)) {
         const parsed = parseIngredientesShawarma(p);
-        const salsas = Object.fromEntries(SALSAS_SHAWARMA.map((s) => [s, false]));
-        salsas.Ajo = true; // 1 incluida por defecto
+        const opcionesSalsa = opcionesShawarma(state.productos, "salsas_shawarma");
         state.shawarmaConfig = {
           producto: p,
           ings: parsed.fijos.map((nombre) => ({ nombre, incluido: true })),
@@ -3138,13 +3145,15 @@ function bindShell() {
           proteinaOpciones: parsed.proteinaOpciones,
           proteina: parsed.eligeProteina ? null : null,
           masa: MASA_DEFAULT,
-          salsas,
+          opcionesSalsa,
+          opcionesExtras: opcionesShawarma(state.productos, "extras_shawarma"),
+          salsas: opcionesSalsa.slice(0, 1),
+          extras: [],
           cantidad: 1,
         };
         state.tablaConfig = null;
         state.rollConfig = null;
         state.gohanConfig = null;
-        state.confirmSalsa = null;
         state.addModal = null;
         state.cartOpen = false;
         render();
@@ -3332,36 +3341,17 @@ function bindShell() {
       syncIngToggleEl(btn, ing.incluido, ing.nombre);
     });
   });
-  document.querySelectorAll("[data-salsa-btn]").forEach((btn) => {
+  document.querySelectorAll("[data-salsa-btn], [data-extra-shawarma]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      if (!state.shawarmaConfig) return;
-      const salsa = btn.dataset.salsaBtn;
-      const yaOn = Boolean(state.shawarmaConfig.salsas[salsa]);
-      if (yaOn) {
-        state.shawarmaConfig.salsas[salsa] = false;
-        syncSalsaUI();
-        return;
+      const cfg = state.shawarmaConfig;
+      if (!cfg) return;
+      if (btn.dataset.salsaBtn) {
+        cfg.salsas = toggleOpcionShawarma(cfg.salsas, cfg.opcionesSalsa, btn.dataset.salsaBtn);
+      } else {
+        cfg.extras = toggleOpcionShawarma(cfg.extras, cfg.opcionesExtras, btn.dataset.extraShawarma);
       }
-      const actuales = SALSAS_SHAWARMA.filter((s) => state.shawarmaConfig.salsas[s]);
-      if (actuales.length >= 1) {
-        showConfirmSalsa(salsa);
-        return;
-      }
-      state.shawarmaConfig.salsas[salsa] = true;
       syncSalsaUI();
     });
-  });
-  document.getElementById("btn-salsa-si")?.addEventListener("click", () => {
-    if (!state.shawarmaConfig || !state.confirmSalsa) return;
-    state.shawarmaConfig.salsas[state.confirmSalsa.salsa] = true;
-    hideConfirmSalsa();
-    syncSalsaUI();
-  });
-  document.getElementById("btn-salsa-no")?.addEventListener("click", () => {
-    hideConfirmSalsa();
-  });
-  document.getElementById("confirm-salsa-overlay")?.addEventListener("click", (e) => {
-    if (e.target.id === "confirm-salsa-overlay") hideConfirmSalsa();
   });
   document.querySelectorAll("[data-proteina]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -3400,7 +3390,6 @@ function bindShell() {
   });
   document.getElementById("btn-shawarma-reset")?.addEventListener("click", () => {
     if (!state.shawarmaConfig) return;
-    hideConfirmSalsa();
     resetShawarmaConfigDefaults(state.shawarmaConfig);
     syncMasaUI();
     syncShawarmaIngsUI();
@@ -3419,7 +3408,7 @@ function bindShell() {
       toast("Elige Carne o Pollo", true);
       return;
     }
-    const salsasSel = SALSAS_SHAWARMA.filter((s) => cfg.salsas[s]);
+    const salsasSel = cfg.salsas.map((opcion) => opcion.nombre);
     if (!salsasSel.length) {
       toast("Elige al menos una salsa (la primera va incluida)", true);
       return;
@@ -3433,12 +3422,8 @@ function bindShell() {
       1,
       Number(document.getElementById("shawarma-cantidad")?.value) || cfg.cantidad || 1
     );
-    const extras = extrasSalsaCount(salsasSel);
-    const unit = precioUnitarioShawarma(p.precio, salsasSel);
-    if (extras > 0 && !idSalsaExtra()) {
-      toast("Falta el producto «Salsa extra» en la carta. Ejecuta seed_menu.", true);
-      return;
-    }
+    const extras = Math.max(0, salsasSel.length - 1);
+    const unit = precioUnitarioShawarma(cfg);
     const shawarmaLabel = labelShawarmaLinea({
       ingredientes: ingsIncluidos,
       proteina: cfg.proteina,
@@ -3457,7 +3442,7 @@ function bindShell() {
       descripcion: p.descripcion || "",
       shawarma: shawarmaLabel,
       salsas: salsasSel,
-      extrasSalsa: extras,
+      adicionalesShawarma: adicionalesShawarma(cfg),
       ingsShawarma: ingsIncluidos,
       proteina: cfg.proteina || "",
       masa: cfg.masa,
@@ -4045,6 +4030,7 @@ document.getElementById("metodo_pago")?.addEventListener("change", (e) => {
 
   document.getElementById("btn-agregar-producto")?.addEventListener("click", () => {
     state.productoForm = emptyProductoForm();
+    if (state.cartaFiltro !== "todas") state.productoForm.categoria = state.cartaFiltro;
     state.productoModalOpen = true;
     render();
     document.getElementById("prod-nombre")?.focus();
@@ -4060,6 +4046,9 @@ document.getElementById("metodo_pago")?.addEventListener("change", (e) => {
     if (e.target.id === "producto-overlay") cerrarModalProducto();
   });
 
+  document.getElementById("prod-categoria")?.addEventListener("change", (e) => {
+    document.getElementById("promo-calendario").hidden = e.target.value !== "promociones";
+  });
   document.getElementById("form-producto")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     const body = {
@@ -4071,7 +4060,31 @@ document.getElementById("metodo_pago")?.addEventListener("change", (e) => {
         ? "activo"
         : "inactivo",
     };
+    if (body.categoria === "promociones") {
+      body.promo_dias = [...document.querySelectorAll('[name="promo-dias"]:checked')]
+        .map((input) => Number(input.value));
+      body.promo_desde = document.getElementById("promo-desde").value || null;
+      body.promo_hasta = document.getElementById("promo-hasta").value || null;
+      body.promo_fin = document.getElementById("promo-fin").value || null;
+      if (Boolean(body.promo_desde) !== Boolean(body.promo_hasta) ||
+          (body.promo_desde && body.promo_desde >= body.promo_hasta)) {
+        toast("Indica un inicio y un término posterior dentro del mismo día.", true);
+        return;
+      }
+    }
     try {
+      const imagen = document.getElementById("prod-imagen")?.files[0];
+      if (imagen) {
+        if (imagen.size > 1048576) throw new Error("La imagen debe pesar hasta 1 MB.");
+        body.imagen = await new Promise((resolve, reject) => {
+          const lector = new FileReader();
+          lector.onload = () => resolve(lector.result);
+          lector.onerror = () => reject(new Error("No se pudo leer la imagen."));
+          lector.readAsDataURL(imagen);
+        });
+      } else if (document.getElementById("prod-quitar-imagen")?.checked) {
+        body.imagen = "";
+      }
       if (state.productoForm?.id) {
         await api.actualizarProducto(state.productoForm.id, body);
         toast("Producto actualizado");
@@ -4116,6 +4129,11 @@ document.getElementById("metodo_pago")?.addEventListener("change", (e) => {
         nombre: p.nombre || "",
         descripcion: p.descripcion || "",
         precio: precioInputClp(p.precio),
+        imagen: p.imagen || "",
+        promo_dias: p.promo_dias,
+        promo_desde: p.promo_desde,
+        promo_hasta: p.promo_hasta,
+        promo_fin: p.promo_fin,
         categoria: p.categoria || "picoteo",
         estado: p.estado || "activo",
       };
@@ -4210,28 +4228,23 @@ document.getElementById("metodo_pago")?.addEventListener("change", (e) => {
     e.preventDefault();
 
     const nombre = document.getElementById("nombre-inv").value.trim();
-    const cantidad = Number(document.getElementById("cantidad-inv").value);
+    const peso_kg = document.getElementById("cantidad-inv").value;
     const notas = document.getElementById("notas-inv").value.trim();
 
     if (!nombre) {
-      toast("Ingresa el nombre del empaque", true);
-      return;
-    }
-
-    if (!Number.isInteger(cantidad) || cantidad < 0) {
-      toast("Las unidades deben ser un número entero igual o mayor a 0", true);
+      toast("Ingresa el nombre del insumo", true);
       return;
     }
 
     try {
       await api.agregarInventario({
         nombre,
-        cantidad,
+        peso_kg,
         notas,
       });
 
       state.inventario = await api.inventario();
-      toast("Empaque agregado al inventario");
+      toast("Insumo agregado al inventario");
       render();
     } catch (err) {
       toast(err.message, true);
@@ -4246,28 +4259,26 @@ document.getElementById("metodo_pago")?.addEventListener("change", (e) => {
         .getElementById(`nombre-inv-${id}`)
         .value.trim();
 
-      const cantidad = Number(
-        document.getElementById(`cantidad-inv-${id}`).value
-      );
+      const peso_kg = document.getElementById(`cantidad-inv-${id}`).value;
 
       const notas = document
         .getElementById(`notas-inv-${id}`)
         .value.trim();
 
       if (!nombre) {
-        toast("El nombre del empaque no puede estar vacío", true);
+        toast("El nombre del registro no puede estar vacío", true);
         return;
       }
 
-      if (!Number.isInteger(cantidad) || cantidad < 0) {
-        toast("Las unidades deben ser un número entero igual o mayor a 0", true);
+      if (!peso_kg || Number(peso_kg) < 0) {
+        toast("Ingresa un peso igual o mayor a 0 kg", true);
         return;
       }
 
       try {
         await api.patchInventario(id, {
           nombre,
-          cantidad,
+          peso_kg,
           notas,
         });
 
@@ -4329,6 +4340,13 @@ document.getElementById("metodo_pago")?.addEventListener("change", (e) => {
 }
 
 async function cobrar() {
+  const vencidas = promocionesVencidas(state.cart, state.productos);
+  if (vencidas.length) {
+    state.cart = state.cart.filter((linea) => !vencidas.includes(linea));
+    render();
+    toast("Se retiraron las promociones vencidas. Revisa el pedido antes de cobrar.", true);
+    return;
+  }
   if (!state.cart.length) {
     toast("Agrega al menos un producto para enviar el pedido", true);
     return;
@@ -4490,21 +4508,7 @@ if (state.metodo_pago === "mixto") {
           rolls_quitados: l.rolls_quitados || [],
         },
       ];
-      const extras = Number(l.extrasSalsa) || 0;
-      if (extras > 0) {
-        const salsaId = idSalsaExtra();
-        if (salsaId) {
-          rows.push({
-            producto: salsaId,
-            cantidad: extras * l.cantidad,
-            nombre: "Salsa extra",
-            precio: PRECIO_SALSA_EXTRA,
-            notas: `Extra(s) de ${l.nombre}: ${(l.salsas || []).join(", ")}`,
-            rolls: [],
-            rolls_quitados: [],
-          });
-        }
-      }
+      rows.push(...detallesAdicionalesShawarma(l));
       const extrasSalsaRoll = Number(l.extrasSalsaRoll) || 0;
       if (extrasSalsaRoll > 0) {
         const salsaId = idSalsaExtra();
@@ -5132,6 +5136,15 @@ function imprimirReporteDiario(r) {
 }
 
 bootstrap();
+
+setInterval(() => {
+  if (state.view !== "pos" || document.hidden || !state.user) return;
+  const ahora = new Date();
+  document.querySelectorAll("[data-promocion]").forEach((tarjeta) => {
+    const producto = state.productos.find((p) => String(p.id) === tarjeta.dataset.promocion);
+    tarjeta.hidden = !producto || !promocionVigente(producto, ahora);
+  });
+}, 1000);
 
 if ("serviceWorker" in navigator && import.meta.env.PROD) {
   navigator.serviceWorker.register("/sw.js").catch(() => {});

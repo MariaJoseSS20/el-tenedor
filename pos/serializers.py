@@ -3,8 +3,12 @@ Serializers DRF — El Tenedor.
 Incluye Venta anidada con DetalleVenta y el payload de sync offline masivo.
 Sin control de stock: las ventas no descuentan cantidades de inventario.
 """
+import base64
+import binascii
+from io import BytesIO
 from datetime import timedelta
 from decimal import Decimal
+from PIL import Image, ImageOps, UnidentifiedImageError
 from django.db import transaction
 from django.utils import timezone
 from rest_framework import serializers
@@ -72,12 +76,14 @@ class CustomUserSerializer(serializers.ModelSerializer):
         fields = ("id", "username", "first_name", "last_name", "email", "rol")
         read_only_fields = fields
 class InventarioSerializer(serializers.ModelSerializer):
+    peso_kg = serializers.DecimalField(max_digits=10, decimal_places=3, min_value=Decimal("0"))
+
     class Meta:
         model = Inventario
         fields = (
             "id",
             "nombre",
-            "cantidad",
+            "peso_kg",
             "notas",
             "ultima_actualizacion",
         )
@@ -86,10 +92,16 @@ class InventarioSerializer(serializers.ModelSerializer):
         nombre = value.strip()
         if not nombre:
             raise serializers.ValidationError(
-                "El nombre del empaque no puede estar vacío."
+                "El nombre del insumo no puede estar vacío."
             )
         return nombre
 class ProductoSerializer(serializers.ModelSerializer):
+    promo_dias = serializers.ListField(
+        child=serializers.IntegerField(min_value=0, max_value=6), required=False
+    )
+    promo_desde = serializers.TimeField(format="%H:%M", required=False, allow_null=True)
+    promo_hasta = serializers.TimeField(format="%H:%M", required=False, allow_null=True)
+
     class Meta:
         model = Producto
         fields = (
@@ -99,11 +111,52 @@ class ProductoSerializer(serializers.ModelSerializer):
             "precio",
             "categoria",
             "codigo_barras",
+            "imagen",
+            "promo_dias",
+            "promo_desde",
+            "promo_hasta",
+            "promo_fin",
             "estado",
             "creado_en",
             "actualizado_en",
         )
         read_only_fields = ("creado_en", "actualizado_en")
+    def validate(self, attrs):
+        categoria = attrs.get("categoria", getattr(self.instance, "categoria", None))
+        if categoria == Producto.Categoria.PROMOCIONES:
+            desde = attrs.get("promo_desde", getattr(self.instance, "promo_desde", None))
+            hasta = attrs.get("promo_hasta", getattr(self.instance, "promo_hasta", None))
+            if (desde is None) != (hasta is None) or (desde is not None and desde >= hasta):
+                raise serializers.ValidationError({
+                    "promo_hasta": "Indica un inicio y un término posterior dentro del mismo día."
+                })
+        elif any(campo in attrs for campo in ("promo_dias", "promo_desde", "promo_hasta", "promo_fin")) or (
+            self.instance and self.instance.categoria == Producto.Categoria.PROMOCIONES
+        ):
+            attrs.update(promo_dias=[], promo_desde=None, promo_hasta=None, promo_fin=None)
+        return attrs
+
+    def validate_imagen(self, value):
+        if not value:
+            return ""
+        prefix, _, encoded = value.partition(",")
+        if prefix not in {"data:image/jpeg;base64", "data:image/png;base64", "data:image/webp;base64"} or len(encoded) > 1_400_000:
+            raise serializers.ValidationError("Adjunta una imagen JPG, PNG o WebP de hasta 1 MB.")
+        try:
+            raw = base64.b64decode(encoded, validate=True)
+            if len(raw) > 1_048_576:
+                raise ValueError
+            with Image.open(BytesIO(raw), formats=["JPEG", "PNG", "WEBP"]) as image:
+                if image.width * image.height > 16_000_000:
+                    raise ValueError
+                thumbnail = ImageOps.exif_transpose(image)
+                thumbnail.thumbnail((640, 640))
+                output = BytesIO()
+                thumbnail.save(output, format="WEBP", quality=78)
+        except (ValueError, binascii.Error, UnidentifiedImageError, OSError, Image.DecompressionBombError):
+            raise serializers.ValidationError("La imagen no es válida o supera el tamaño permitido.")
+        return "data:image/webp;base64," + base64.b64encode(output.getvalue()).decode("ascii")
+
     def validate_precio(self, value):
         if value is None or value <= 0:
             raise serializers.ValidationError("El precio debe ser mayor que 0.")
@@ -225,6 +278,7 @@ class VentaSerializer(serializers.ModelSerializer):
             p.pk: p
             for p in Producto.objects.filter(pk__in=ids)
         }
+        momento = timezone.now()
         for producto_id in ids:
             producto = productos.get(producto_id)
             if producto is None:
@@ -234,6 +288,10 @@ class VentaSerializer(serializers.ModelSerializer):
             if producto.estado != Producto.Estado.ACTIVO:
                 raise serializers.ValidationError(
                     {"detalles": f"El producto '{producto.nombre}' está inactivo."}
+                )
+            if not producto.promocion_vigente(momento):
+                raise serializers.ValidationError(
+                    {"detalles": f"La promoción «{producto.nombre}» ya no está vigente. Revisa el pedido."}
                 )
         return productos
     @staticmethod
@@ -504,9 +562,15 @@ class ZonaDeliveryPublicaSerializer(serializers.ModelSerializer):
 
 class CartaProductoSerializer(serializers.ModelSerializer):
     """Catálogo público: solo campos necesarios para armar el pedido."""
+    promo_desde = serializers.TimeField(format="%H:%M", read_only=True)
+    promo_hasta = serializers.TimeField(format="%H:%M", read_only=True)
+
     class Meta:
         model = Producto
-        fields = ("id", "nombre", "descripcion", "precio", "categoria")
+        fields = (
+            "id", "nombre", "descripcion", "precio", "categoria", "imagen",
+            "promo_dias", "promo_desde", "promo_hasta", "promo_fin",
+        )
         read_only_fields = fields
 class DetallePedidoSerializer(serializers.ModelSerializer):
     producto_nombre = serializers.CharField(source="producto.nombre", read_only=True)
@@ -613,6 +677,7 @@ class PedidoCreateSerializer(serializers.Serializer):
             p.pk: p
             for p in Producto.objects.filter(pk__in=ids, estado=Producto.Estado.ACTIVO)
         }
+        momento = timezone.now()
         for item in attrs["detalles"]:
             producto = productos.get(item["producto"].pk)
             if producto is None:
@@ -622,6 +687,10 @@ class PedidoCreateSerializer(serializers.Serializer):
                             f"El producto '{item['producto'].nombre}' no está disponible."
                         )
                     }
+                )
+            if not producto.promocion_vigente(momento):
+                raise serializers.ValidationError(
+                    {"detalles": f"La promoción «{producto.nombre}» ya no está vigente. Revisa el pedido."}
                 )
         attrs["_productos"] = productos
         return attrs

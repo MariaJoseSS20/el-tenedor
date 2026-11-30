@@ -454,6 +454,19 @@ select {
   flex-shrink: 0;
 }
 
+.product[data-promocion] .product-foot {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  min-width: 0;
+}
+
+.product[data-promocion] .product-foot .btn {
+  max-width: 100%;
+  flex-shrink: 1;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .btn-cart-add {
   width: 40px;
   height: 40px;
@@ -1105,6 +1118,7 @@ select {
   display: grid;
   place-items: end center;
   padding: 12px;
+  padding-bottom: max(12px, env(safe-area-inset-bottom, 0px));
   animation: fadeIn 0.18s ease;
 }
 
@@ -1121,6 +1135,7 @@ select {
 .pedido-modal {
   width: min(520px, 100%);
   max-height: min(92vh, 820px);
+  max-height: min(92dvh, calc(100dvh - 24px - env(safe-area-inset-bottom, 0px)), 820px);
   background: var(--white);
   border: 3px solid var(--navy);
   border-radius: 10px;
@@ -1134,7 +1149,8 @@ select {
 /* Modal compacto: solo cantidad */
 .add-modal {
   width: min(320px, 100%);
-  max-height: none;
+  max-height: min(92vh, 820px);
+  max-height: min(92dvh, 820px);
 }
 
 .add-modal-head {
@@ -2058,6 +2074,7 @@ select {
   z-index: 60;
   width: min(100%, 420px);
   height: 100%;
+  max-height: 100dvh;
   background: var(--pedir-paper);
   box-shadow: -12px 0 40px rgba(26, 26, 75, 0.18);
   display: flex;
@@ -2071,11 +2088,12 @@ select {
 }
 
 .pedir-drawer-head {
+  flex: 0 0 auto;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
-  padding: 20px 18px 14px;
+  padding: calc(20px + env(safe-area-inset-top, 0px)) 18px 14px;
   border-bottom: 1px solid rgba(26, 26, 75, 0.08);
   background: linear-gradient(180deg, #fff, #fffaf7);
 }
@@ -2104,9 +2122,16 @@ select {
 }
 
 .pedir-drawer-body {
-  flex: 1;
-  overflow: auto;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.pedir-drawer-content {
   padding: 16px 18px;
+}
+
+.pedir-drawer-body:not(:has(.pedir-drawer-foot)) {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
 .pedir-cart-list {
@@ -2571,7 +2596,9 @@ select {
 .pedir-modal {
   width: min(100%, 440px);
   max-height: min(90vh, 720px);
+  max-height: min(90dvh, calc(100dvh - 36px), 720px);
   overflow: auto;
+  overscroll-behavior-y: contain;
   background: var(--pedir-paper);
   border-radius: 24px;
   box-shadow: 0 24px 60px rgba(26, 26, 75, 0.28);
@@ -2917,3 +2944,115 @@ select {
   margin-top: 10px;
 }
 
+
+.foto-producto {
+  display: block;
+  width: 64px;
+  height: 64px;
+  max-width: 100%;
+  object-fit: cover;
+  border-radius: 8px;
+}
+
+.pedir-item.pedir-item-con-foto {
+  --tamano-foto-carta: 64px;
+  grid-template-columns: var(--tamano-foto-carta) minmax(0, 1fr) auto;
+}
+
+.pedir-item-con-foto .foto-producto {
+  width: var(--tamano-foto-carta);
+  height: var(--tamano-foto-carta);
+  object-fit: contain;
+}
+
+.pedir-item-con-foto .pedir-item-body {
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 759px) {
+  .pedir-item.pedir-item-con-foto {
+    --tamano-foto-carta: 56px;
+  }
+}
+
+.pedir-item-add.pedir-item-promocion {
+  width: auto;
+  padding-inline: 8px;
+  font-size: 0.75rem;
+}
+
+[data-promocion][hidden] {
+  display: none;
+}
+
+.promo-calendario {
+  margin: 0 0 14px;
+  padding: 10px;
+  border: 1px solid #ccc;
+  border-radius: 8px;
+}
+
+.promo-dias {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.promo-dias label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.promo-dias input[type="checkbox"] {
+  width: auto;
+}
+
+#form-producto {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  overflow: auto;
+}
+
+.pedido-modal-head {
+  flex: 0 0 auto;
+}
+
+.pedido-scroll.pedido-modal-body,
+.pedido-scroll.pedir-drawer-body {
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-gutter: stable;
+  scrollbar-width: auto;
+}
+
+@media (max-width: 520px) {
+  #form-producto .horario-times {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  #pedido-overlay .cart-checkout-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+p.promo-descripcion,
+.product .desc.promo-descripcion,
+.pedir-item-body p.promo-descripcion {
+  margin: 4px 0 0;
+  font-size: 1rem;
+  font-weight: 700;
+  line-height: 1.35;
+  color: var(--navy);
+  overflow-wrap: anywhere;
+}
+
+.add-modal-body > p.promo-descripcion,
+.pedir-modal-body > p.promo-descripcion {
+  margin: 0 0 12px;
+}

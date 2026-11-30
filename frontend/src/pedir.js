@@ -3,15 +3,18 @@ import { escapeHtml } from "./dom.js";
 import {
   MASAS_SHAWARMA,
   MASA_DEFAULT,
-  SALSAS_SHAWARMA,
-  PRECIO_SALSA_EXTRA,
+  adicionalesShawarma,
+  detallesAdicionalesShawarma,
+  esOpcionShawarma,
+  opcionesShawarma,
+  toggleOpcionShawarma,
   esShawarma,
-  extrasSalsaCount,
   labelShawarmaLinea,
   parseIngredientesShawarma,
   precioUnitarioShawarma,
 } from "./shawarmas.js";
 import { esTabla } from "./tablas.js";
+import { promocionVigente, promocionesVencidas } from "./promociones.js";
 import {
   ACOMP_QUESO,
   PRECIO_SALSA_EXTRA_ROLL,
@@ -65,6 +68,7 @@ const CATEGORIAS = [
   ["picoteo", "Para picar"],
   ["papas", "Papas"],
   ["shawarmas", "Shawarmas"],
+  ["promociones", "Promociones"],
   ["tablas", "Tablas"],
   ["rolls", "Arma tu Roll"],
   ["gohan", "Arma tu Gohan"],
@@ -194,7 +198,7 @@ function cartItemsCount() {
 function productosVisibles() {
   const q = state.busqueda.trim().toLowerCase();
   const base = state.productos.filter((p) => {
-    if (p.categoria === "agregados") return false;
+    if (p.categoria === "agregados" || esOpcionShawarma(p) || !promocionVigente(p)) return false;
     if (OCULTOS_CARTA.has(p.nombre)) return false;
     if (esProductoOcultoRoll(p)) return false;
     if (esProductoOcultoGohan(p)) return false;
@@ -300,17 +304,7 @@ function buildDetallesPayload() {
     if (l.gohanArmado) notas = l.gohanArmado;
     if (l.nota) notas = notas ? `${notas} || ${l.nota}` : l.nota;
     const rows = [{ producto: l.producto, cantidad: l.cantidad, notas }];
-    const extras = Number(l.extrasSalsa) || 0;
-    if (extras > 0) {
-      const salsaId = idSalsaExtra();
-      if (salsaId) {
-        rows.push({
-          producto: salsaId,
-          cantidad: extras * l.cantidad,
-          notas: `Extra(s) de ${l.nombre}: ${(l.salsas || []).join(", ")}`,
-        });
-      }
-    }
+    rows.push(...detallesAdicionalesShawarma(l));
     const extrasSalsaRoll = Number(l.extrasSalsaRoll) || 0;
     if (extrasSalsaRoll > 0) {
       const salsaId = idSalsaExtra();
@@ -415,6 +409,14 @@ async function pagar(metodo) {
     return;
   }
   syncFormFromDom();
+  const vencidas = promocionesVencidas(state.cart, state.productos);
+  if (vencidas.length) {
+    state.cart = state.cart.filter((linea) => !vencidas.includes(linea));
+    state.cartOpen = true;
+    render();
+    showToast("Se retiraron las promociones vencidas. Revisa tu pedido antes de confirmar.", true);
+    return;
+  }
   if (!validarCheckout()) {
     state.cartOpen = true;
     render();
@@ -649,6 +651,11 @@ function clearGohanVegError() {
 }
 
 function abrirProducto(p) {
+  if (!promocionVigente(p)) {
+    render();
+    showToast("La promoción ya no está vigente.", true);
+    return;
+  }
   if (p?._virtualRoll || p?.id === "arma-tu-roll") {
     abrirRollModal();
     return;
@@ -659,6 +666,7 @@ function abrirProducto(p) {
   }
   if (esShawarma(p)) {
     const parsed = parseIngredientesShawarma(p);
+    const opcionesSalsa = opcionesShawarma(state.productos, "salsas_shawarma");
     state.shawarmaConfig = {
       producto: p,
       ings: parsed.fijos.map((n) => ({ nombre: n, incluido: true })),
@@ -666,7 +674,10 @@ function abrirProducto(p) {
       proteinaOpciones: parsed.proteinaOpciones,
       proteina: parsed.eligeProteina ? parsed.proteinaOpciones[0] : "",
       masa: MASA_DEFAULT,
-      salsas: Object.fromEntries(SALSAS_SHAWARMA.map((s) => [s, false])),
+      opcionesSalsa,
+      opcionesExtras: opcionesShawarma(state.productos, "extras_shawarma"),
+      salsas: [],
+      extras: [],
       cantidad: 1,
     };
     state.addModal = null;
@@ -697,7 +708,7 @@ function syncAddModalUI() {
     salsas.length * PRECIO_SALSA_EXTRA_ROLL;
   const cant = m.cantidad || 1;
   const precioEl = document.querySelector("#add-overlay .pedir-modal-price");
-  if (precioEl) precioEl.textContent = money(unit);
+  if (precioEl) precioEl.textContent = `${money(unit)}${m.producto.categoria === "promociones" ? " por promoción" : ""}`;
   const cantEl = document.getElementById("add-cant-val");
   if (cantEl) cantEl.textContent = String(cant);
   const btn = document.getElementById("btn-confirmar-add");
@@ -712,9 +723,9 @@ function syncAddModalUI() {
 function syncShawarmaModalUI() {
   const cfg = state.shawarmaConfig;
   if (!cfg) return;
-  const salsasSel = SALSAS_SHAWARMA.filter((s) => cfg.salsas[s]);
-  const extras = extrasSalsaCount(salsasSel);
-  const unit = precioUnitarioShawarma(cfg.producto.precio, salsasSel);
+  const salsasSel = cfg.salsas.map((opcion) => opcion.nombre);
+  const extras = Math.max(0, salsasSel.length - 1);
+  const unit = precioUnitarioShawarma(cfg);
   const cant = cfg.cantidad || 1;
   const precioEl = document.querySelector("#shawarma-overlay .pedir-modal-price");
   if (precioEl) {
@@ -738,8 +749,15 @@ function syncShawarmaModalUI() {
     const ing = cfg.ings?.[i];
     if (ing) el.classList.toggle("is-on", Boolean(ing.incluido));
   });
-  document.querySelectorAll("[data-salsa-btn]").forEach((el) => {
-    el.classList.toggle("is-on", Boolean(cfg.salsas[el.dataset.salsaBtn]));
+  document.querySelectorAll("[data-salsa-btn], [data-extra-shawarma]").forEach((el) => {
+    const seleccion = el.dataset.salsaBtn ? cfg.salsas : cfg.extras;
+    const id = el.dataset.salsaBtn || el.dataset.extraShawarma;
+    const opcion = (el.dataset.salsaBtn ? cfg.opcionesSalsa : cfg.opcionesExtras)
+      .find((p) => String(p.id) === id);
+    const activa = seleccion.includes(opcion);
+    el.classList.toggle("is-on", activa);
+    el.setAttribute("aria-pressed", String(activa));
+    el.textContent = `${opcion.nombre} · ${cfg.salsas[0] === opcion ? "Incluida" : money(opcion.precio)}`;
   });
 }
 
@@ -780,15 +798,17 @@ function renderProductRow(p) {
   const titulo = esGohan(p) ? "Arma tu Gohan" : p.nombre;
   const precioTxt = p._virtualRoll ? `Desde ${money(p.precio)}` : money(p.precio);
   return `
-    <article class="pedir-item ${tone}" data-add="${p.id}">
-      <div class="pedir-item-swatch" aria-hidden="true"></div>
+    <article class="pedir-item ${tone}${p.imagen ? " pedir-item-con-foto" : ""}" data-add="${p.id}" ${p.categoria === "promociones" ? `data-promocion="${p.id}"` : ""}>
+      ${p.imagen
+        ? `<img class="foto-producto" src="${escapeHtml(p.imagen)}" alt="" loading="lazy" />`
+        : '<div class="pedir-item-swatch" aria-hidden="true"></div>'}
       <div class="pedir-item-body">
         <h3>${escapeHtml(titulo)}</h3>
-        ${p.descripcion ? `<p>${escapeHtml(p.descripcion)}</p>` : ""}
+        ${p.descripcion ? `<p class="${p.categoria === "promociones" ? "promo-descripcion" : ""}">${escapeHtml(p.descripcion)}</p>` : ""}
         <div class="pedir-item-price">${precioTxt}</div>
       </div>
-      <button type="button" class="pedir-item-add" data-add="${p.id}" aria-label="Agregar ${escapeHtml(titulo)}">
-        <span aria-hidden="true">${needsConfig ? "⋯" : "+"}</span>
+      <button type="button" class="pedir-item-add ${p.categoria === "promociones" ? "pedir-item-promocion" : ""}" data-add="${p.id}" aria-label="${p.categoria === "promociones" ? "Aplicar" : "Agregar"} ${escapeHtml(titulo)}">
+        <span aria-hidden="true">${p.categoria === "promociones" ? "Aplicar" : needsConfig ? "⋯" : "+"}</span>
       </button>
     </article>
   `;
@@ -835,10 +855,12 @@ function renderCartLines() {
             ${l.rollArmado ? `<span>${escapeHtml(l.rollArmado)}</span>` : ""}
             ${l.gohanArmado ? `<span>${escapeHtml(l.gohanArmado)}</span>` : ""}
             ${l.nota ? `<span>Nota: ${escapeHtml(l.nota)}</span>` : ""}
-            <em>${money(l.precio)} c/u</em>
+            ${l.categoria === "promociones" && l.descripcion ? `<p class="promo-descripcion">${escapeHtml(l.descripcion)}</p>` : ""}
+            <em>${money(l.precio)} ${l.categoria === "promociones" ? "por promoción" : "c/u"}</em>
+            ${l.categoria === "promociones" ? `<span>${l.cantidad} ${l.cantidad === 1 ? "promoción" : "promociones"}</span>` : ""}
           </div>
           <div class="pedir-cart-line-actions">
-            <div class="pedir-qty" role="group" aria-label="Cantidad">
+            <div class="pedir-qty" role="group" aria-label="${l.categoria === "promociones" ? "Cantidad de promociones" : "Cantidad"}">
               <button type="button" data-qty-minus="${i}" aria-label="Menos">−</button>
               <span>${l.cantidad}</span>
               <button type="button" data-qty-plus="${i}" aria-label="Más">+</button>
@@ -918,7 +940,7 @@ function renderCartDrawer() {
   const n = cartItemsCount();
   return `
     <div class="pedir-drawer-backdrop ${state.cartOpen ? "is-open" : ""}" id="cart-backdrop" ${state.cartOpen ? "" : "hidden"}></div>
-    <aside class="pedir-drawer ${state.cartOpen ? "is-open" : ""}" aria-hidden="${state.cartOpen ? "false" : "true"}">
+    <aside class="pedir-drawer ${state.cartOpen ? "is-open" : ""}" aria-hidden="${state.cartOpen ? "false" : "true"}" ${state.cartOpen ? "" : "inert"}>
       <header class="pedir-drawer-head">
         <div>
           <h2>Tu pedido</h2>
@@ -926,11 +948,12 @@ function renderCartDrawer() {
         </div>
         <button type="button" class="pedir-icon-btn" id="btn-cerrar-cart" aria-label="Cerrar">×</button>
       </header>
-      <div class="pedir-drawer-body">
-        ${renderCartLines()}
-        ${state.cart.length ? renderCheckout() : ""}
-      </div>
-      ${
+      <div class="pedir-drawer-body pedido-scroll" tabindex="0" aria-label="Detalle y pago del pedido">
+        <div class="pedir-drawer-content">
+          ${renderCartLines()}
+          ${state.cart.length ? renderCheckout() : ""}
+        </div>
+        ${
         state.cart.length
           ? `<footer class="pedir-drawer-foot">
               <div class="pedir-totals">
@@ -972,7 +995,8 @@ function renderCartDrawer() {
               <p class="pedir-pay-hint">Pago en tienda llega al POS. Pagas al retirar.</p>
             </footer>`
           : ""
-      }
+        }
+      </div>
     </aside>
   `;
 }
@@ -993,12 +1017,12 @@ function renderAddModal() {
           <div>
             <p class="pedir-modal-kicker">${escapeHtml(CAT_LABEL[p.categoria] || p.categoria)}</p>
             <h2>${escapeHtml(p.nombre)}</h2>
-            <p class="pedir-modal-price">${money(unit)}</p>
+            <p class="pedir-modal-price">${money(unit)}${p.categoria === "promociones" ? " por promoción" : ""}</p>
           </div>
           <button type="button" class="pedir-icon-btn" id="btn-cerrar-add" aria-label="Cerrar">×</button>
         </header>
         <div class="pedir-modal-body">
-          ${p.descripcion ? `<p class="pedir-modal-desc">${escapeHtml(p.descripcion)}</p>` : ""}
+          ${p.descripcion ? `<p class="pedir-modal-desc ${p.categoria === "promociones" ? "promo-descripcion" : ""}">${escapeHtml(p.descripcion)}</p>` : ""}
           ${
             esTabla(p)
               ? `<p class="pedir-modal-note">Puedes dejar una nota; el local confirma cambios de rolls.</p>
@@ -1029,7 +1053,7 @@ function renderAddModal() {
               : ""
           }
           <div class="pedir-field">
-            <label>Cantidad</label>
+            <label>${p.categoria === "promociones" ? "Cantidad de promociones" : "Cantidad"}</label>
             <div class="pedir-qty pedir-qty-lg">
               <button type="button" id="add-cant-minus" aria-label="Menos">−</button>
               <span id="add-cant-val">${m.cantidad}</span>
@@ -1055,9 +1079,9 @@ function renderShawarmaModal() {
   const cfg = state.shawarmaConfig;
   if (!cfg) return "";
   const p = cfg.producto;
-  const salsasSel = SALSAS_SHAWARMA.filter((s) => cfg.salsas[s]);
-  const extras = extrasSalsaCount(salsasSel);
-  const unit = precioUnitarioShawarma(p.precio, salsasSel);
+  const salsasSel = cfg.salsas.map((opcion) => opcion.nombre);
+  const extras = Math.max(0, salsasSel.length - 1);
+  const unit = precioUnitarioShawarma(cfg);
   const cant = cfg.cantidad || 1;
   return `
     <div class="pedir-modal-backdrop is-open" id="shawarma-overlay" role="dialog" aria-modal="true">
@@ -1116,14 +1140,20 @@ function renderShawarmaModal() {
             </div>
           </div>
           <div class="pedir-opt">
-            <p><strong>Salsas</strong> <span>· 1 incluida · extra ${money(PRECIO_SALSA_EXTRA)}</span></p>
+            <p><strong>Salsas</strong> · La primera selección está incluida</p>
             <div class="pedir-chips">
-              ${SALSAS_SHAWARMA.map(
-                (s) => `
-                <button type="button" class="pedir-chip ${cfg.salsas[s] ? "is-on" : ""}" data-salsa-btn="${escapeHtml(s)}">${escapeHtml(s)}</button>`
-              ).join("")}
+              ${cfg.opcionesSalsa.map((p) => `
+                <button type="button" class="pedir-chip ${cfg.salsas.includes(p) ? "is-on" : ""}" data-salsa-btn="${p.id}" aria-pressed="${cfg.salsas.includes(p)}">${escapeHtml(p.nombre)} · ${cfg.salsas[0] === p ? "Incluida" : money(p.precio)}</button>
+              `).join("")}
             </div>
-            ${extras ? `<p class="pedir-modal-note">${extras} salsa(s) extra</p>` : ""}
+          </div>
+          <div class="pedir-opt">
+            <p><strong>Extras</strong></p>
+            <div class="pedir-chips">
+              ${cfg.opcionesExtras.map((p) => `
+                <button type="button" class="pedir-chip ${cfg.extras.includes(p) ? "is-on" : ""}" data-extra-shawarma="${p.id}" aria-pressed="${cfg.extras.includes(p)}">${escapeHtml(p.nombre)} · ${money(p.precio)}</button>
+              `).join("")}
+            </div>
           </div>
           <div class="pedir-field">
             <label>Cantidad</label>
@@ -1475,7 +1505,12 @@ function renderMain() {
 
 function render({ preserveScroll = true } = {}) {
   const y = preserveScroll ? window.scrollY : 0;
+  const scrollPedido = preserveScroll
+    ? document.querySelector(".pedir-drawer.is-open .pedido-scroll")?.scrollTop ?? 0
+    : 0;
   app.innerHTML = renderMain();
+  const pedido = document.querySelector(".pedir-drawer.is-open .pedido-scroll");
+  if (pedido) pedido.scrollTop = scrollPedido;
   bind();
   if (preserveScroll) {
     window.scrollTo(0, y);
@@ -1694,6 +1729,7 @@ function bind() {
       producto: m.producto.id,
       nombre: m.producto.nombre + (conPalta ? " + palta" : ""),
       categoria: m.producto.categoria,
+      descripcion: m.producto.descripcion || "",
       precio,
       precioBase: Number(m.producto.precio),
       cantidad: m.cantidad,
@@ -1746,13 +1782,15 @@ function bind() {
       syncShawarmaModalUI();
     });
   });
-  document.querySelectorAll("[data-salsa-btn]").forEach((btn) => {
-    btn.addEventListener("click", (e) => {
-      e.preventDefault();
-      const s = btn.dataset.salsaBtn;
+  document.querySelectorAll("[data-salsa-btn], [data-extra-shawarma]").forEach((btn) => {
+    btn.addEventListener("click", () => {
       const cfg = state.shawarmaConfig;
       if (!cfg) return;
-      cfg.salsas[s] = !cfg.salsas[s];
+      if (btn.dataset.salsaBtn) {
+        cfg.salsas = toggleOpcionShawarma(cfg.salsas, cfg.opcionesSalsa, btn.dataset.salsaBtn);
+      } else {
+        cfg.extras = toggleOpcionShawarma(cfg.extras, cfg.opcionesExtras, btn.dataset.extraShawarma);
+      }
       syncShawarmaModalUI();
     });
   });
@@ -1773,7 +1811,7 @@ function bind() {
     const cfg = state.shawarmaConfig;
     if (!cfg) return;
     const ings = cfg.ings.filter((i) => i.incluido).map((i) => i.nombre);
-    const salsas = SALSAS_SHAWARMA.filter((s) => cfg.salsas[s]);
+    const salsas = cfg.salsas.map((opcion) => opcion.nombre);
     if (cfg.eligeProteina && !cfg.proteina) {
       showToast("Elige proteína", true);
       return;
@@ -1783,8 +1821,8 @@ function bind() {
       return;
     }
     const cant = cfg.cantidad || 1;
-    const extras = extrasSalsaCount(salsas);
-    const unit = precioUnitarioShawarma(cfg.producto.precio, salsas);
+    const extras = Math.max(0, salsas.length - 1);
+    const unit = precioUnitarioShawarma(cfg);
     state.cart.push({
       producto: cfg.producto.id,
       nombre: cfg.producto.nombre,
@@ -1800,7 +1838,7 @@ function bind() {
         masa: cfg.masa || MASA_DEFAULT,
       }),
       salsas,
-      extrasSalsa: extras,
+      adicionalesShawarma: adicionalesShawarma(cfg),
       masa: cfg.masa || MASA_DEFAULT,
     });
     state.shawarmaConfig = null;
@@ -2086,6 +2124,49 @@ async function loadCarta() {
     render();
   }
 }
+
+let refrescandoPromociones = false;
+setInterval(async () => {
+  if (document.hidden || state.loading || state.error || state.resultado || refrescandoPromociones) return;
+  refrescandoPromociones = true;
+  try {
+    const promociones = await publicGet("/api/carta/?promociones=1");
+    const anteriores = state.productos.filter((p) => p.categoria === "promociones");
+    if (JSON.stringify(anteriores) === JSON.stringify(promociones)) return;
+    state.productos = [
+      ...state.productos.filter((p) => p.categoria !== "promociones"),
+      ...promociones,
+    ];
+    if (state.cartOpen || state.paying || state.addModal || state.shawarmaConfig ||
+        state.rollConfig || state.gohanConfig || document.activeElement?.matches("input, textarea, select")) {
+      document.querySelectorAll("[data-promocion]").forEach((tarjeta) => {
+        tarjeta.hidden = !promociones.some((p) => String(p.id) === tarjeta.dataset.promocion);
+      });
+      promocionesPorRedibujar = true;
+    } else {
+      render();
+    }
+  } catch {
+    // La validación del pedido sigue siendo responsabilidad del servidor.
+  } finally {
+    refrescandoPromociones = false;
+  }
+}, 15000);
+
+let promocionesPorRedibujar = false;
+setInterval(() => {
+  if (document.hidden) return;
+  document.querySelectorAll("[data-promocion]").forEach((tarjeta) => {
+    const oferta = state.productos.find((p) => String(p.id) === tarjeta.dataset.promocion);
+    tarjeta.hidden = !oferta || !promocionVigente(oferta);
+  });
+  if (promocionesPorRedibujar && !state.cartOpen && !state.paying && !state.addModal &&
+      !state.shawarmaConfig && !state.rollConfig && !state.gohanConfig &&
+      !document.activeElement?.matches("input, textarea, select")) {
+    promocionesPorRedibujar = false;
+    render();
+  }
+}, 1000);
 
 state.resultado = leerResultadoUrl();
 if (state.resultado) {

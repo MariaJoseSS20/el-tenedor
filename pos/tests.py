@@ -3,11 +3,15 @@ Tests del MVP El Tenedor: roles, ventas, sync offline, anulación y caja.
 Sin control de stock (inventario es catálogo 1:1).
 """
 
+import base64
 import uuid
+from io import BytesIO
 from datetime import datetime, timedelta
 from decimal import Decimal
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
+
+from PIL import Image
 
 from django.test import TestCase
 from django.utils import timezone
@@ -447,34 +451,70 @@ class CajaDiariaTests(BaseAPITest):
 
 
 class InventarioTests(BaseAPITest):
-    def test_admin_crea_y_edita_empaque(self):
+    def test_solo_muestra_insumos_por_peso(self):
         self.auth(self.admin)
-        crear = self.client.post(
-            "/api/inventario/",
-            {"nombre": "Bandejas", "cantidad": 10, "notas": "a"},
-            format="json",
-        )
-        self.assertEqual(crear.status_code, status.HTTP_201_CREATED)
-        inv_id = crear.data["id"]
+        anterior = Inventario.objects.create(nombre="Bandejas", cantidad=10)
+        insumo = Inventario.objects.create(nombre="Arroz", peso_kg="2.500")
+        listado = self.client.get("/api/inventario/")
+        self.assertEqual(listado.status_code, status.HTTP_200_OK)
+        self.assertContains(listado, insumo.nombre)
+        self.assertNotContains(listado, anterior.nombre)
+        self.assertEqual(self.client.get(f"/api/inventario/{anterior.pk}/").status_code, 404)
 
-        r = self.client.put(
-            f"/api/inventario/{inv_id}/",
-            {"nombre": "Bandejas", "cantidad": 8, "notas": "b"},
-            format="json",
-        )
-        self.assertEqual(r.status_code, status.HTTP_200_OK)
-        inv = Inventario.objects.get(pk=inv_id)
-        self.assertEqual(inv.cantidad, 8)
-        self.assertEqual(inv.notas, "b")
+    def test_peso_es_obligatorio(self):
+        self.auth(self.admin)
+        resultado = self.client.post("/api/inventario/", {"nombre": "Arroz", "cantidad": 2}, format="json")
+        self.assertEqual(resultado.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("peso_kg", resultado.data)
 
     def test_cajero_no_crea_inventario(self):
         self.auth(self.cajero)
         r = self.client.post(
             "/api/inventario/",
-            {"nombre": "Cubiertos", "cantidad": 5, "notas": ""},
+            {"nombre": "Arroz", "peso_kg": "5.000", "notas": ""},
             format="json",
         )
         self.assertEqual(r.status_code, status.HTTP_403_FORBIDDEN)
+
+
+    def test_admin_registra_y_actualiza_insumo_por_peso(self):
+        self.auth(self.admin)
+        crear = self.client.post(
+            "/api/inventario/", {"nombre": "Arroz", "peso_kg": "1.250"}, format="json"
+        )
+        self.assertEqual(crear.status_code, status.HTTP_201_CREATED)
+        url = f"/api/inventario/{crear.data['id']}/"
+        actualizar = self.client.patch(url, {"peso_kg": "0.375"}, format="json")
+        self.assertEqual(actualizar.status_code, status.HTTP_200_OK)
+        self.assertEqual(actualizar.data["peso_kg"], "0.375")
+        self.assertEqual(self.client.patch(url, {"peso_kg": "-1"}, format="json").status_code, 400)
+        self.auth(self.cajero)
+        self.assertEqual(self.client.patch(url, {"peso_kg": "1"}, format="json").status_code, 403)
+
+
+class ImagenProductoTests(BaseAPITest):
+    def test_imagen_de_producto_se_muestra_en_carta_y_se_puede_quitar(self):
+        self.auth(self.admin)
+        url = f"/api/productos/{self.producto.id}/"
+        imagen = BytesIO()
+        Image.new("RGB", (16, 16)).save(imagen, format="PNG")
+        data = "data:image/png;base64," + base64.b64encode(imagen.getvalue()).decode("ascii")
+        resultado = self.client.patch(url, {"imagen": data}, format="json")
+        self.assertEqual(resultado.status_code, status.HTTP_200_OK)
+        guardada = resultado.data["imagen"]
+        self.assertTrue(guardada.startswith("data:image/webp;base64,"))
+
+        self.auth(None)
+        carta = self.client.get("/api/carta/")
+        self.assertEqual(carta.status_code, status.HTTP_200_OK)
+        self.assertContains(carta, guardada)
+
+        self.auth(self.admin)
+        invalida = self.client.patch(url, {"imagen": "data:image/png;base64,AAAA"}, format="json")
+        self.assertEqual(invalida.status_code, status.HTTP_400_BAD_REQUEST)
+        quitar = self.client.patch(url, {"imagen": ""}, format="json")
+        self.assertEqual(quitar.status_code, status.HTTP_200_OK)
+        self.assertEqual(quitar.data["imagen"], "")
 
 
 class ReporteDiarioTests(BaseAPITest):
@@ -563,14 +603,14 @@ class PedidosWebpayTests(BaseAPITest):
     def test_anonimo_ve_carta(self):
         r = self.client.get("/api/carta/")
         self.assertEqual(r.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(r.data), 1)
-        self.assertEqual(r.data[0]["nombre"], "Roll Test")
-        self.assertNotIn("estado", r.data[0])
+        producto = next(p for p in r.data if p["id"] == self.producto.pk)
+        self.assertEqual(producto["nombre"], "Roll Test")
+        self.assertNotIn("estado", producto)
 
     def test_api_v1_expone_la_misma_carta(self):
         r = self.client.get("/api/v1/carta/")
         self.assertEqual(r.status_code, status.HTTP_200_OK)
-        self.assertEqual(r.data[0]["nombre"], "Roll Test")
+        self.assertEqual(r.data, self.client.get("/api/carta/").data)
 
     def test_anonimo_no_lista_pedidos_ni_ventas(self):
         self.assertEqual(self.client.get("/api/pedidos/").status_code, status.HTTP_401_UNAUTHORIZED)
@@ -589,6 +629,100 @@ class PedidosWebpayTests(BaseAPITest):
         self.assertEqual(pedido.webpay_token, "tok-test-abc")
         self.assertEqual(pedido.metodo_pago, "webpay")
         self.mock_create.assert_called_once()
+
+    def test_promocion_solo_se_muestra_y_cobra_dentro_del_horario_local(self):
+        punto_de_venta = ZoneInfo("America/Punta_Arenas")
+        self.auth(self.admin)
+        crear = self.client.post("/api/productos/", {
+            "nombre": "2x1 martes y jueves",
+            "descripcion": "Incluye dos shawarmas",
+            "precio": "8000",
+            "categoria": "promociones",
+            "promo_dias": [1, 3],
+            "promo_desde": "12:00",
+            "promo_hasta": "17:00",
+            "promo_fin": "2026-12-03",
+        }, format="json")
+        self.assertEqual(crear.status_code, status.HTTP_201_CREATED, crear.data)
+        producto_id = crear.data["id"]
+        invalidar = self.client.patch(f"/api/productos/{producto_id}/", {"promo_hasta": "11:59"}, format="json")
+        self.assertEqual(invalidar.status_code, status.HTTP_400_BAD_REQUEST)
+        detalle = [{"producto": producto_id, "cantidad": 1}]
+
+        casos = (
+            (1, 11, 59, False),  # martes, antes de abrir
+            (1, 12, 0, True),    # inicio incluido
+            (1, 16, 59, True),
+            (1, 17, 0, False),   # término excluido
+            (2, 13, 0, False),   # miércoles, día sin promoción
+            (3, 13, 0, True),    # fecha de término incluida
+            (8, 13, 0, False),   # otro martes, después del término
+        )
+        for dia, hora, minuto, disponible in casos:
+            with self.subTest(dia=dia, hora=hora, minuto=minuto), patch(
+                "django.utils.timezone.now", return_value=datetime(2026, 12, dia, hora, minuto, tzinfo=punto_de_venta)
+            ):
+                self.auth(None)
+                carta = self.client.get("/api/carta/?promociones=1")
+                self.assertEqual([p["id"] for p in carta.data], [producto_id] if disponible else [])
+                if disponible:
+                    self.assertEqual(carta.data[0]["descripcion"], "Incluye dos shawarmas")
+                pedido = self.client.post(
+                    "/api/pedidos/", self._payload(metodo_pago="tienda", detalles=detalle), format="json"
+                )
+                self.assertEqual(pedido.status_code, 201 if disponible else 400, pedido.data)
+                if disponible:
+                    self.assertEqual(Decimal(pedido.data["total"]), Decimal("8000"))
+                self.auth(self.cajero)
+                venta = self.client.post(
+                    "/api/ventas/",
+                    {"tipo_entrega": "retiro", "metodo_pago": "efectivo", "detalles": detalle},
+                    format="json",
+                )
+                self.assertEqual(venta.status_code, 201 if disponible else 400, venta.data)
+
+    def test_precio_fijo_y_extras_shawarma_en_pedido_web_y_venta(self):
+        from pos.models import Pedido
+
+        shawarma = Producto.objects.create(nombre="Shawarma prueba", precio=5000, categoria="shawarmas")
+        salsa = Producto.objects.get(nombre="Cilantro", categoria="salsas_shawarma")
+        extra = Producto.objects.get(nombre="Palta", categoria="extras_shawarma")
+        carne = Producto.objects.get(nombre="Pollo extra", categoria="extras_shawarma")
+        self.auth(self.admin)
+        crear = self.client.post(
+            "/api/productos/",
+            {"nombre": "Lunes 2x1", "precio": "8500", "categoria": "promociones"},
+            format="json",
+        )
+        self.assertEqual(crear.status_code, status.HTTP_201_CREATED)
+        promo = crear.data["id"]
+        editar = self.client.patch(f"/api/productos/{promo}/", {"precio": "8000"}, format="json")
+        self.assertEqual(editar.status_code, status.HTTP_200_OK)
+        self.auth(None)
+        self.assertContains(self.client.get("/api/carta/"), "Lunes 2x1")
+
+        detalles = [
+            {"producto": shawarma.pk, "cantidad": 2, "notas": "Salsa: Ajo (incluida), Cilantro"},
+            {"producto": salsa.pk, "cantidad": 2},
+            {"producto": extra.pk, "cantidad": 2},
+            {"producto": carne.pk, "cantidad": 2},
+            {"producto": promo, "cantidad": 1},
+        ]
+        esperado = Decimal("22200")
+        r = self.client.post(
+            "/api/pedidos/", self._payload(metodo_pago="tienda", detalles=detalles), format="json"
+        )
+        self.assertEqual(r.status_code, status.HTTP_201_CREATED, r.data)
+        self.assertEqual(Pedido.objects.get(pk=r.data["pedido_id"]).total, esperado)
+
+        self.auth(self.cajero)
+        venta = self.client.post(
+            "/api/ventas/",
+            {"tipo_entrega": "retiro", "metodo_pago": "efectivo", "detalles": detalles},
+            format="json",
+        )
+        self.assertEqual(venta.status_code, status.HTTP_201_CREATED, venta.data)
+        self.assertEqual(Venta.objects.get(pk=venta.data["id"]).total, esperado)
 
     def test_pagar_en_tienda_no_abre_webpay(self):
         from pos.models import Pedido
