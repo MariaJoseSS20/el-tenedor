@@ -3057,7 +3057,6 @@ function renderEgresos() {
           ? `
             <div class="stats">
               <div class="stat">
-                <div class="label">Efectivo de ventas</div>
                 <div class="value">${money(e.total_efectivo)}</div>
               </div>
               <div class="stat">
@@ -3065,7 +3064,7 @@ function renderEgresos() {
                 <div class="value">− ${money(e.total_egresos)}</div>
               </div>
               <div class="stat">
-                <div class="label">Efectivo en caja</div>
+                <div class="label">Efectivo final</div>
                 <div class="value">${money(e.efectivo_en_caja)}</div>
               </div>
             </div>
@@ -3208,7 +3207,7 @@ function renderCaja() {
               </div>
 
               <div class="stat">
-                <div class="label">Efectivo</div>
+                <div class="label">Ventas en efectivo</div>
                 <div class="value">${money(p.total_efectivo)}</div>
               </div>
 
@@ -3218,7 +3217,7 @@ function renderCaja() {
               </div>
 
               <div class="stat">
-                <div class="label">Efectivo en caja</div>
+                <div class="label">Efectivo final</div>
                 <div class="value">${money(p.efectivo_en_caja ?? p.total_efectivo)}</div>
               </div>
 
@@ -5507,9 +5506,9 @@ function imprimirCierreCaja(cierre) {
         <div class="estado">CAJA CERRADA</div>
 
         <div class="resumen">
-          <div>Efectivo: <strong>${money(cierre.total_efectivo)}</strong></div>
+          <div>Ventas en efectivo: <strong>${money(cierre.total_efectivo)}</strong></div>
           <div>Egresos: <strong>− ${money(cierre.total_egresos || 0)}</strong></div>
-          <div>Efectivo en caja: <strong>${money(cierre.efectivo_en_caja ?? cierre.total_efectivo)}</strong></div>
+          <div>Efectivo final: <strong>${money(cierre.efectivo_en_caja ?? cierre.total_efectivo)}</strong></div>
           <div>Débito: <strong>${money(cierre.total_debito)}</strong></div>
           <div>Crédito: <strong>${money(cierre.total_credito)}</strong></div>
           <div>Transferencias: <strong>${money(cierre.total_transferencias)}</strong></div>
