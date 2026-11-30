@@ -215,6 +215,50 @@ export const api = {
       body: JSON.stringify({ fecha }),
     }),
   cajas: () => request("/api/caja-diaria/").then(asList),
+  /** Turnos de caja: el administrador abre (con fondo) y cierra (con efectivo contado). */
+  turnoActual: () => request("/api/turnos/actual/"),
+  abrirTurno: (fondo_inicial, observacion = "") =>
+    request("/api/turnos/abrir/", {
+      method: "POST",
+      body: JSON.stringify({ fondo_inicial, observacion }),
+    }),
+  cerrarTurno: (id, efectivo_contado, observacion = "") =>
+    request(`/api/turnos/${id}/cerrar/`, {
+      method: "POST",
+      body: JSON.stringify({ efectivo_contado, observacion }),
+    }),
+  egresos: (fecha) => {
+    const q = fecha ? `?fecha=${fecha}` : "";
+    return request(`/api/egresos/${q}`).then(asList);
+  },
+  crearEgreso: (body) =>
+    request("/api/egresos/", { method: "POST", body: JSON.stringify(body) }),
+  anularEgreso: (id) =>
+    request(`/api/egresos/${id}/`, {
+      method: "PATCH",
+      body: JSON.stringify({ estado: "anulado" }),
+    }),
+  gastos: (filtros = {}) => {
+    const params = new URLSearchParams();
+    for (const [k, v] of Object.entries(filtros)) {
+      if (v) params.set(k, v);
+    }
+    const q = params.toString() ? `?${params}` : "";
+    return fetchAllPages(`/api/gastos/${q}`);
+  },
+  crearGasto: (body) =>
+    request("/api/gastos/", { method: "POST", body: JSON.stringify(body) }),
+  anularGasto: (id) =>
+    request(`/api/gastos/${id}/`, {
+      method: "PATCH",
+      body: JSON.stringify({ estado: "anulado" }),
+    }),
+  resumenGastos: (desde, hasta) =>
+    request(`/api/gastos/resumen/?desde=${desde}&hasta=${hasta}`),
+  efectivoDisponible: (fecha) => {
+    const q = fecha ? `?fecha=${fecha}` : "";
+    return request(`/api/egresos/efectivo-disponible/${q}`);
+  },
   reporteDiario: (fecha) => {
     const q = fecha ? `?fecha=${fecha}` : "";
     return request(`/api/reportes/diario/${q}`);

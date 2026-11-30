@@ -920,6 +920,7 @@ function renderCheckout() {
                   : `<small>No hay zonas de delivery activas.</small>`
               }
               ${err.zona ? `<small>${escapeHtml(err.zona)}</small>` : ""}
+              <p class="pedir-eta" style="margin:8px 0 0;font-size:.82rem;color:#1f2937;background:#f3f4f6;padding:7px 10px;border-radius:8px;">Tiempo aproximado de entrega: <strong>30 a 40 min</strong> (puede variar en horario punta).</p>
             </div>
             <div class="${fieldClass("direccion")}">
               <label for="direccion">Dirección</label>

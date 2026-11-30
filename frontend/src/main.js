@@ -133,6 +133,21 @@ tipo_entrega: "retiro",
   inventario: [],
   cajaPreview: null,
   cajaCerrada: null,
+  /** Turno de caja abierto (null si no hay). Sin turno no se puede cobrar en línea. */
+  turnoActual: null,
+  /** Salidas de efectivo del día y efectivo disponible en caja. */
+  egresos: [],
+  efectivoCaja: null,
+  /** Costos y gastos (no afectan la caja), vista semanal. */
+  gastos: [],
+  gastosResumen: null,
+  /** Período: "dia" | "semana" | "mes" | "rango". */
+  gastosPeriodo: "semana",
+  /** Fecha de referencia YYYY-MM-DD para día / semana / mes. */
+  gastosRef: null,
+  gastosDesde: null,
+  gastosHasta: null,
+  gastosFiltro: { tipo: "", categoria: "", medio_pago: "" },
   reporteFecha: fechaLocalHoy(),
   reporte: null,
   /** Confirmación salsa extra: { salsa } */
@@ -408,17 +423,9 @@ function renderLogin() {
         </div>
         <button class="btn btn-primary" type="submit">Entrar</button>
         <p class="error" id="login-error" hidden></p>
-        <p class="auth-switch">
-          ¿No tienes cuenta?
-          <button type="button" class="linkish" id="go-register">Registrarse</button>
-        </p>
       </form>
     </section>
   `;
-  document.getElementById("go-register").addEventListener("click", () => {
-    state.authScreen = "register";
-    render();
-  });
   document.getElementById("login-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const err = document.getElementById("login-error");
@@ -501,6 +508,10 @@ async function enterAfterAuth() {
   render();
 }
 
+function puedeAjustarInventario() {
+  return ["administrador", "copropietario"].includes(state.user?.rol);
+}
+
 function shell(content) {
   const isAdmin = state.user?.rol === "administrador";
   return `
@@ -527,10 +538,14 @@ function shell(content) {
           }
         </button>
         <button data-view="ventas" class="${state.view === "ventas" ? "active" : ""}">Historial</button>
+        <button data-view="egresos" class="${state.view === "egresos" ? "active" : ""}">Egresos</button>
+        <button data-view="gastos" class="${state.view === "gastos" ? "active" : ""}">Costos y gastos</button>
+        ${puedeAjustarInventario() ? `
+          <button data-view="inventario" class="${state.view === "inventario" ? "active" : ""}">Inventario</button>
+        ` : ""}
         ${
           isAdmin
             ? `
-          <button data-view="inventario" class="${state.view === "inventario" ? "active" : ""}">Inventario</button>
           <button data-view="carta" class="${state.view === "carta" ? "active" : ""}">Carta</button>
           <button data-view="delivery" class="${state.view === "delivery" ? "active" : ""}">Delivery</button>
           <button data-view="horario" class="${state.view === "horario" ? "active" : ""}">Horario</button>
@@ -794,8 +809,16 @@ function renderCartCheckoutFields() {
           : ""
       }
 
+      ${
+        state.online && !state.turnoActual
+          ? `<p class="cart-error" role="alert">No hay turno abierto. La administradora debe abrir el turno en Caja para poder cobrar.</p>`
+          : ""
+      }
+
       <div class="cart-actions">
-        <button class="btn btn-primary" id="btn-cobrar" type="button">
+        <button class="btn btn-primary" id="btn-cobrar" type="button" ${
+          state.online && !state.turnoActual ? "disabled" : ""
+        }>
           ${state.online ? "Cobrar y enviar" : "Cobrar offline"}
         </button>
         <button class="btn btn-ghost" id="btn-limpiar" type="button">Vaciar pedido</button>
@@ -1916,7 +1939,31 @@ async function refreshPedidos({ silent = true } = {}) {
 function startPedidosPolling() {
   stopPedidosPolling();
   refreshPedidos({ silent: true });
-  state.pedidosPollTimer = setInterval(() => refreshPedidos({ silent: true }), 10000);
+  refreshTurno({ rerender: true });
+  state.pedidosPollTimer = setInterval(() => {
+    refreshPedidos({ silent: true });
+    refreshTurno({ rerender: true });
+  }, 10000);
+}
+
+/**
+ * Consulta el turno abierto. Solo vuelve a dibujar si el turno cambió
+ * (se abrió o se cerró), para no interrumpir a la cajera mientras escribe.
+ */
+async function refreshTurno({ rerender = false } = {}) {
+  if (!state.online || !state.user) return state.turnoActual;
+  try {
+    const r = await api.turnoActual();
+    const antes = state.turnoActual?.id ?? null;
+    state.turnoActual = r?.turno || null;
+    const ahora = state.turnoActual?.id ?? null;
+    if (rerender && antes !== ahora && (state.view === "pos" || state.view === "caja")) {
+      render();
+    }
+  } catch {
+    /* sin conexión o sin permiso: se mantiene el último estado conocido */
+  }
+  return state.turnoActual;
 }
 
 function stopPedidosPolling() {
@@ -1933,7 +1980,7 @@ function imagenProducto(producto) {
 }
 
 function renderInventario() {
-  const isAdmin = state.user?.rol === "administrador";
+  const puedeEditar = puedeAjustarInventario();
 
   const rows = state.inventario
     .map(
@@ -1941,7 +1988,7 @@ function renderInventario() {
         <tr>
           <td>
             ${
-              isAdmin
+              puedeEditar
                 ? `<input
                     type="text"
                     id="nombre-inv-${i.id}"
@@ -1954,7 +2001,7 @@ function renderInventario() {
 
           <td>
             ${
-              isAdmin
+              puedeEditar
                 ? `<input
                     type="number"
                     id="cantidad-inv-${i.id}"
@@ -1969,7 +2016,7 @@ function renderInventario() {
 
           <td>
             ${
-              isAdmin
+              puedeEditar
                 ? `<input
                     type="text"
                     id="notas-inv-${i.id}"
@@ -1982,7 +2029,7 @@ function renderInventario() {
 
           <td>
             ${
-              isAdmin
+              puedeEditar
                 ? `
                   <div class="row-actions">
                     <button
@@ -2021,7 +2068,7 @@ function renderInventario() {
       </p>
 
       ${
-        isAdmin
+        puedeEditar
           ? `
             <form
               id="form-agregar-inv"
@@ -2583,6 +2630,498 @@ function renderDelivery() {
   `;
 }
 
+const GASTO_TIPOS = [
+  ["costo", "Costo"],
+  ["gasto", "Gasto"],
+];
+
+const GASTO_CATEGORIAS = [
+  ["insumos", "Insumos / materia prima"],
+  ["empaques", "Empaques"],
+  ["sueldos", "Sueldos"],
+  ["arriendo", "Arriendo"],
+  ["servicios", "Servicios básicos"],
+  ["mantencion", "Mantención"],
+  ["transporte", "Transporte / delivery"],
+  ["marketing", "Publicidad"],
+  ["impuestos", "Impuestos y comisiones"],
+  ["otros", "Otros"],
+];
+
+const GASTO_MEDIOS = [
+  ["duena", "Pagado por la dueña"],
+  ["transferencia", "Transferencia"],
+  ["tarjeta", "Tarjeta"],
+  ["efectivo", "Efectivo (fuera de caja)"],
+  ["otro", "Otro"],
+];
+
+/** Suma días a una fecha YYYY-MM-DD sin problemas de zona horaria. */
+function sumarDias(ymd, dias) {
+  const [a, m, d] = ymd.split("-").map(Number);
+  const f = new Date(Date.UTC(a, m - 1, d + dias));
+  return f.toISOString().slice(0, 10);
+}
+
+/** Lunes de la semana que contiene la fecha YYYY-MM-DD. */
+function lunesDe(ymd) {
+  const [a, m, d] = ymd.split("-").map(Number);
+  const dow = new Date(Date.UTC(a, m - 1, d)).getUTCDay(); // 0 = domingo
+  return sumarDias(ymd, dow === 0 ? -6 : 1 - dow);
+}
+
+const MESES = [
+  "enero", "febrero", "marzo", "abril", "mayo", "junio",
+  "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre",
+];
+
+/** Rango { desde, hasta } según el período elegido en Costos y gastos. */
+function rangoGastos() {
+  const ref = state.gastosRef || fechaLocalHoy();
+  const p = state.gastosPeriodo;
+  if (p === "dia") return { desde: ref, hasta: ref };
+  if (p === "mes") {
+    const [a, m] = ref.split("-").map(Number);
+    const desde = `${a}-${String(m).padStart(2, "0")}-01`;
+    const hasta = new Date(Date.UTC(a, m, 0)).toISOString().slice(0, 10);
+    return { desde, hasta };
+  }
+  if (p === "rango") {
+    const desde = state.gastosDesde || lunesDe(fechaLocalHoy());
+    const hasta = state.gastosHasta || fechaLocalHoy();
+    return { desde, hasta };
+  }
+  const desde = lunesDe(ref);
+  return { desde, hasta: sumarDias(desde, 6) };
+}
+
+function etiquetaPeriodoGastos() {
+  const { desde, hasta } = rangoGastos();
+  if (state.gastosPeriodo === "dia") return formatFecha(desde);
+  if (state.gastosPeriodo === "mes") {
+    const [a, m] = desde.split("-").map(Number);
+    const nombre = MESES[m - 1];
+    return `${nombre.charAt(0).toUpperCase()}${nombre.slice(1)} ${a}`;
+  }
+  return `${formatFecha(desde)} al ${formatFecha(hasta)}`;
+}
+
+/** Avanza o retrocede un día, semana o mes. */
+function moverPeriodoGastos(dir) {
+  const ref = state.gastosRef || fechaLocalHoy();
+  if (state.gastosPeriodo === "dia") state.gastosRef = sumarDias(ref, dir);
+  else if (state.gastosPeriodo === "semana") state.gastosRef = sumarDias(ref, 7 * dir);
+  else if (state.gastosPeriodo === "mes") {
+    const [a, m] = ref.split("-").map(Number);
+    state.gastosRef = new Date(Date.UTC(a, m - 1 + dir, 1)).toISOString().slice(0, 10);
+  }
+}
+
+async function loadGastos() {
+  const { desde, hasta } = rangoGastos();
+  const isAdmin = state.user?.rol === "administrador";
+  const [gastos, resumen] = await Promise.all([
+    api.gastos({ desde, hasta, ...state.gastosFiltro }),
+    isAdmin ? api.resumenGastos(desde, hasta) : Promise.resolve(null),
+  ]);
+  state.gastos = gastos;
+  state.gastosResumen = resumen;
+}
+
+function renderGastos() {
+  const isAdmin = state.user?.rol === "administrador";
+  const { desde, hasta } = rangoGastos();
+  const periodo = state.gastosPeriodo;
+  const hoy = fechaLocalHoy();
+  const enPeriodoActual = periodo !== "rango" && hasta >= hoy;
+  const filtro = state.gastosFiltro;
+  const hayFiltro = Boolean(filtro.tipo || filtro.categoria || filtro.medio_pago);
+  const totalLista = state.gastos
+    .filter((g) => g.estado !== "anulado")
+    .reduce((acc, g) => acc + Number(g.monto || 0), 0);
+  const r = state.gastosResumen;
+  const opciones = (lista, seleccion) =>
+    lista
+      .map(
+        ([v, t]) =>
+          `<option value="${v}" ${v === seleccion ? "selected" : ""}>${escapeHtml(t)}</option>`
+      )
+      .join("");
+
+  const filas = state.gastos
+    .map((g) => {
+      const anulado = g.estado === "anulado";
+      return `
+        <tr style="${anulado ? "opacity:.55" : ""}">
+          <td>${escapeHtml(formatFecha(g.fecha))}</td>
+          <td>${escapeHtml(g.tipo_display || g.tipo)}</td>
+          <td>${escapeHtml(g.categoria_display || g.categoria)}</td>
+          <td>
+            ${escapeHtml(g.descripcion)}
+            ${
+              g.proveedor || g.documento
+                ? `<div class="muted" style="font-size:.85rem">${escapeHtml(
+                    [g.proveedor, g.documento].filter(Boolean).join(" · ")
+                  )}</div>`
+                : ""
+            }
+          </td>
+          <td>${escapeHtml(g.medio_pago_display || g.medio_pago)}</td>
+          ${isAdmin ? `<td>${escapeHtml(g.usuario || "—")}</td>` : ""}
+          <td style="text-align:right">
+            <strong style="${anulado ? "text-decoration:line-through" : ""}">${money(g.monto)}</strong>
+            ${anulado ? `<div class="muted" style="font-size:.8rem">Anulado</div>` : ""}
+          </td>
+          ${
+            isAdmin
+              ? `<td>${
+                  anulado
+                    ? "—"
+                    : `<button class="btn btn-danger" data-anular-gasto="${g.id}" type="button" style="width:auto">Anular</button>`
+                }</td>`
+              : ""
+          }
+        </tr>
+      `;
+    })
+    .join("");
+
+  const filasCategoria = (r?.por_categoria || [])
+    .map(
+      (c) => `
+        <tr>
+          <td>${escapeHtml(c.nombre)}</td>
+          <td>${c.tipo === "costo" ? "Costo" : "Gasto"}</td>
+          <td style="text-align:center">${c.cantidad}</td>
+          <td style="text-align:right"><strong>${money(c.monto)}</strong></td>
+        </tr>`
+    )
+    .join("");
+
+  const columnas = isAdmin ? 8 : 6;
+
+  return `
+    <section class="panel">
+      <div style="display:flex;justify-content:space-between;align-items:flex-end;gap:16px;flex-wrap:wrap">
+        <div>
+          <h2 style="margin-bottom:4px">Costos y gastos</h2>
+          <p class="sub" style="margin:0">
+            Registro del negocio que <strong>no afecta la caja</strong>
+            (pagos de la dueña, transferencias, tarjeta…). Las salidas de efectivo de la caja van en Egresos.
+          </p>
+        </div>
+      </div>
+
+      <div class="row-actions" style="align-items:end;flex-wrap:wrap;margin-top:16px">
+        <div class="row-actions" style="margin:0;gap:6px">
+          ${[
+            ["dia", "Día"],
+            ["semana", "Semana"],
+            ["mes", "Mes"],
+            ["rango", "Rango de fechas"],
+          ]
+            .map(
+              ([v, t]) =>
+                `<button class="btn ${periodo === v ? "btn-primary" : "btn-ghost"}" data-gastos-periodo="${v}" type="button" style="width:auto">${t}</button>`
+            )
+            .join("")}
+        </div>
+        ${
+          periodo === "rango"
+            ? `
+              <div class="field" style="margin:0">
+                <label for="gastos-desde">Desde</label>
+                <input id="gastos-desde" type="date" value="${escapeHtml(desde)}" />
+              </div>
+              <div class="field" style="margin:0">
+                <label for="gastos-hasta">Hasta</label>
+                <input id="gastos-hasta" type="date" value="${escapeHtml(hasta)}" />
+              </div>
+              <button class="btn btn-mint" id="btn-gastos-aplicar-rango" type="button" style="width:auto">Ver</button>
+            `
+            : `
+              <div class="row-actions" style="align-items:center;margin:0">
+                <button class="btn btn-ghost" id="btn-gastos-ant" type="button" style="width:auto" aria-label="Período anterior">‹</button>
+                <strong style="min-width:150px;text-align:center">${escapeHtml(etiquetaPeriodoGastos())}</strong>
+                <button class="btn btn-ghost" id="btn-gastos-sig" type="button" style="width:auto" aria-label="Período siguiente" ${
+                  enPeriodoActual ? "disabled" : ""
+                }>›</button>
+                ${
+                  enPeriodoActual
+                    ? ""
+                    : `<button class="btn btn-ghost" id="btn-gastos-hoy" type="button" style="width:auto">Hoy</button>`
+                }
+              </div>
+            `
+        }
+      </div>
+
+      ${
+        isAdmin && r
+          ? `
+            <div class="stats" style="margin-top:16px">
+              <div class="stat">
+                <div class="label">Ventas del período</div>
+                <div class="value">${money(r.total_ventas)}</div>
+              </div>
+              <div class="stat">
+                <div class="label">Costos</div>
+                <div class="value">− ${money(r.total_costos)}</div>
+              </div>
+              <div class="stat">
+                <div class="label">Gastos</div>
+                <div class="value">− ${money(r.total_gastos)}</div>
+              </div>
+              <div class="stat">
+                <div class="label">Resultado</div>
+                <div class="value" style="${Number(r.resultado) < 0 ? "color:var(--red, #c0392b)" : ""}">${money(r.resultado)}</div>
+              </div>
+            </div>
+          `
+          : ""
+      }
+
+      <h3 class="section-title" style="margin-top:24px">Registrar costo o gasto</h3>
+      <form id="form-gasto" class="row-actions" style="align-items:end;flex-wrap:wrap">
+        <div class="field" style="margin:0;min-width:140px">
+          <label for="gasto-fecha">Fecha</label>
+          <input id="gasto-fecha" type="date" value="${escapeHtml(fechaLocalHoy())}" max="${escapeHtml(fechaLocalHoy())}" required />
+        </div>
+        <div class="field" style="margin:0;min-width:110px">
+          <label for="gasto-tipo">Tipo</label>
+          <select id="gasto-tipo">${opciones(GASTO_TIPOS, "costo")}</select>
+        </div>
+        <div class="field" style="margin:0;min-width:180px">
+          <label for="gasto-categoria">Categoría</label>
+          <select id="gasto-categoria">${opciones(GASTO_CATEGORIAS, "insumos")}</select>
+        </div>
+        <div class="field" style="margin:0;flex:1;min-width:200px">
+          <label for="gasto-descripcion">Descripción</label>
+          <input id="gasto-descripcion" type="text" maxlength="255" placeholder="Ej. salmón, cuenta de luz…" required />
+        </div>
+        <div class="field" style="margin:0;min-width:120px">
+          <label for="gasto-monto">Monto</label>
+          <input id="gasto-monto" type="number" min="1" step="1" placeholder="Ej. 25000" required />
+        </div>
+        <div class="field" style="margin:0;min-width:190px">
+          <label for="gasto-medio">Cómo se pagó</label>
+          <select id="gasto-medio">${opciones(GASTO_MEDIOS, "duena")}</select>
+        </div>
+        <div class="field" style="margin:0;min-width:150px">
+          <label for="gasto-proveedor">Proveedor (opcional)</label>
+          <input id="gasto-proveedor" type="text" maxlength="120" />
+        </div>
+        <div class="field" style="margin:0;min-width:130px">
+          <label for="gasto-documento">N° boleta/factura</label>
+          <input id="gasto-documento" type="text" maxlength="60" />
+        </div>
+        <button class="btn btn-primary" type="submit" style="width:auto">Registrar</button>
+      </form>
+
+      ${
+        isAdmin && filasCategoria
+          ? `
+            <h3 class="section-title" style="margin-top:28px">Por categoría</h3>
+            <div style="overflow:auto">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th>Categoría</th>
+                    <th>Tipo</th>
+                    <th style="text-align:center">Registros</th>
+                    <th style="text-align:right">Total</th>
+                  </tr>
+                </thead>
+                <tbody>${filasCategoria}</tbody>
+              </table>
+            </div>
+          `
+          : ""
+      }
+
+      <h3 class="section-title" style="margin-top:28px">
+        ${isAdmin ? "Detalle del período" : "Mis registros del período"}
+      </h3>
+      <div class="row-actions" style="align-items:end;flex-wrap:wrap;margin-bottom:12px">
+        <div class="field" style="margin:0;min-width:120px">
+          <label for="filtro-gasto-tipo">Tipo</label>
+          <select id="filtro-gasto-tipo" data-filtro-gasto="tipo">
+            <option value="">Todos</option>${opciones(GASTO_TIPOS, filtro.tipo)}
+          </select>
+        </div>
+        <div class="field" style="margin:0;min-width:180px">
+          <label for="filtro-gasto-categoria">Categoría</label>
+          <select id="filtro-gasto-categoria" data-filtro-gasto="categoria">
+            <option value="">Todas</option>${opciones(GASTO_CATEGORIAS, filtro.categoria)}
+          </select>
+        </div>
+        <div class="field" style="margin:0;min-width:180px">
+          <label for="filtro-gasto-medio">Cómo se pagó</label>
+          <select id="filtro-gasto-medio" data-filtro-gasto="medio_pago">
+            <option value="">Todos</option>${opciones(GASTO_MEDIOS, filtro.medio_pago)}
+          </select>
+        </div>
+        ${
+          hayFiltro
+            ? `<button class="btn btn-ghost" id="btn-gastos-limpiar-filtros" type="button" style="width:auto">Quitar filtros</button>`
+            : ""
+        }
+      </div>
+      <div style="overflow:auto">
+        <table class="table">
+          <thead>
+            <tr>
+              <th>Fecha</th>
+              <th>Tipo</th>
+              <th>Categoría</th>
+              <th>Descripción</th>
+              <th>Pago</th>
+              ${isAdmin ? "<th>Usuario</th>" : ""}
+              <th style="text-align:right">Monto</th>
+              ${isAdmin ? "<th>Acciones</th>" : ""}
+            </tr>
+          </thead>
+          <tbody>
+            ${filas || `<tr><td colspan="${columnas}" class="muted">No hay registros en este período${hayFiltro ? " con esos filtros" : ""}.</td></tr>`}
+          </tbody>
+          ${
+            filas
+              ? `<tfoot>
+                  <tr>
+                    <td colspan="${isAdmin ? 6 : 5}"><strong>Total${hayFiltro ? " filtrado" : ""}</strong></td>
+                    <td style="text-align:right"><strong>${money(totalLista)}</strong></td>
+                    ${isAdmin ? "<td></td>" : ""}
+                  </tr>
+                </tfoot>`
+              : ""
+          }
+        </table>
+      </div>
+    </section>
+  `;
+}
+
+async function loadEgresos() {
+  const fecha = fechaLocalHoy();
+  const [egresos, efectivo] = await Promise.all([
+    api.egresos(fecha),
+    api.efectivoDisponible(fecha),
+  ]);
+  state.egresos = egresos;
+  state.efectivoCaja = efectivo;
+}
+
+function renderEgresos() {
+  const isAdmin = state.user?.rol === "administrador";
+  const e = state.efectivoCaja;
+  const cerrada = Boolean(e?.cerrada);
+
+  const rows = state.egresos
+    .map((eg) => {
+      const anulado = eg.estado === "anulado";
+      const hora = eg.fecha_hora
+        ? new Date(eg.fecha_hora).toLocaleTimeString("es-CL", {
+            hour: "2-digit",
+            minute: "2-digit",
+          })
+        : "—";
+      return `
+        <tr style="${anulado ? "opacity:.55" : ""}">
+          <td>${escapeHtml(hora)}</td>
+          <td>${escapeHtml(eg.descripcion)}</td>
+          <td>${escapeHtml(eg.usuario || "—")}</td>
+          <td>${anulado ? "Anulado" : "Activo"}</td>
+          <td style="text-align:right">
+            <strong style="${anulado ? "text-decoration:line-through" : ""}">${money(eg.monto)}</strong>
+          </td>
+          ${
+            isAdmin
+              ? `<td>${
+                  anulado
+                    ? "—"
+                    : `<button class="btn btn-danger" data-anular-egreso="${eg.id}" type="button" style="width:auto">Anular</button>`
+                }</td>`
+              : ""
+          }
+        </tr>
+      `;
+    })
+    .join("");
+
+  return `
+    <section class="panel">
+      <h2>Egresos de caja</h2>
+      <p class="sub">
+        Registra las salidas de efectivo (pagos a proveedores, compras, etc.).
+        Se descuentan del efectivo que queda en caja.
+      </p>
+
+      ${
+        e
+          ? `
+            <div class="stats">
+              <div class="stat">
+                <div class="label">Ventas en efectivo</div>
+                <div class="value">${money(e.total_efectivo)}</div>
+              </div>
+              <div class="stat">
+                <div class="label">Egresos</div>
+                <div class="value">− ${money(e.total_egresos)}</div>
+              </div>
+              <div class="stat">
+                <div class="label">Efectivo final</div>
+                <div class="value">${money(e.efectivo_en_caja)}</div>
+              </div>
+            </div>
+          `
+          : `<p class="muted">Cargando…</p>`
+      }
+
+      ${
+        cerrada
+          ? `<p class="muted" style="margin-top:16px">La caja de hoy ya está cerrada. No se pueden registrar más egresos.</p>`
+          : `
+            <form id="form-egreso" class="row-actions" style="align-items:end;margin-top:16px">
+              <div class="field" style="margin:0;min-width:150px">
+                <label for="egreso-monto">Monto</label>
+                <input id="egreso-monto" type="number" min="1" step="1" placeholder="Ej. 5000" required />
+              </div>
+              <div class="field" style="margin:0;flex:1;min-width:220px">
+                <label for="egreso-descripcion">Motivo</label>
+                <input id="egreso-descripcion" type="text" maxlength="255" placeholder="Ej. compra de hielo, pago proveedor…" required />
+              </div>
+              <button class="btn btn-primary" type="submit" style="width:auto">Registrar egreso</button>
+            </form>
+          `
+      }
+
+      <h3 class="section-title" style="margin-top:28px">
+        ${isAdmin ? "Egresos de hoy" : "Mis egresos de hoy"}
+      </h3>
+      <div style="overflow:auto">
+        <table class="table">
+          <thead>
+            <tr>
+              <th>Hora</th>
+              <th>Motivo</th>
+              <th>Usuario</th>
+              <th>Estado</th>
+              <th style="text-align:right">Monto</th>
+              ${isAdmin ? "<th>Acciones</th>" : ""}
+            </tr>
+          </thead>
+          <tbody>
+            ${
+              rows ||
+              `<tr><td colspan="${isAdmin ? 6 : 5}" class="muted">No hay egresos registrados hoy.</td></tr>`
+            }
+          </tbody>
+        </table>
+      </div>
+    </section>
+  `;
+}
+
 function renderCaja() {
   const p = state.cajaPreview;
   const cierre = state.cajaCerrada;
@@ -2661,6 +3200,8 @@ function renderCaja() {
         }
       </div>
 
+      ${renderTurnoActualCaja(p, cierre)}
+
       ${
         p
           ? `
@@ -2673,8 +3214,18 @@ function renderCaja() {
               </div>
 
               <div class="stat">
-                <div class="label">Efectivo</div>
+                <div class="label">Ventas en efectivo</div>
                 <div class="value">${money(p.total_efectivo)}</div>
+              </div>
+
+              <div class="stat">
+                <div class="label">Egresos</div>
+                <div class="value">− ${money(p.total_egresos || 0)}</div>
+              </div>
+
+              <div class="stat">
+                <div class="label">Efectivo final</div>
+                <div class="value">${money(p.efectivo_en_caja ?? p.total_efectivo)}</div>
               </div>
 
               <div class="stat">
@@ -2706,7 +3257,20 @@ function renderCaja() {
                 <div class="label">Ventas</div>
                 <div class="value">${p.cantidad_ventas}</div>
               </div>
+
+              <div class="stat">
+                <div class="label">Costos y gastos</div>
+                <div class="value">− ${money(p.gastos_no_efectivo?.total || 0)}</div>
+              </div>
+
+              <div class="stat">
+                <div class="label">Resultado del día</div>
+                <div class="value" style="${Number(p.resultado_dia) < 0 ? "color:var(--red, #c0392b)" : ""}">${money(p.resultado_dia ?? 0)}</div>
+              </div>
             </div>
+
+            ${renderTurnosDelDia(p)}
+            ${renderGastosDelDia(p)}
           `
           : `<p class="muted">Cargando preview…</p>`
       }
@@ -2744,6 +3308,25 @@ function renderCaja() {
                 </table>
               </div>
 
+              <h3 class="section-title" style="margin-top:24px">Egresos de efectivo</h3>
+
+              <div style="overflow:auto">
+                <table class="table">
+                  <thead>
+                    <tr>
+                      <th>Hora</th>
+                      <th>Motivo</th>
+                      <th>Usuario</th>
+                      <th style="text-align:right">Monto</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${filasEgresosCaja(cierre.egresos) ||
+                      `<tr><td colspan="4" class="muted">No hubo egresos durante el día.</td></tr>`}
+                  </tbody>
+                </table>
+              </div>
+
               <div class="row-actions">
                 <button
                   class="btn btn-primary"
@@ -2771,6 +3354,7 @@ function renderCaja() {
                 id="btn-cerrar-caja"
                 type="button"
                 style="width:auto"
+                ${p?.turno_abierto ? "disabled title=\"Cierra el turno abierto antes de cerrar el día\"" : ""}
               >
                 Cerrar caja de hoy
               </button>
@@ -2779,6 +3363,212 @@ function renderCaja() {
       }
     </section>
   `;
+}
+
+/** Panel superior de Caja: turno abierto (con cierre) o formulario para abrir. */
+function renderTurnoActualCaja(p, cierre) {
+  if (cierre) return "";
+  const t = state.turnoActual;
+
+  if (t) {
+    const r = t.resumen || {};
+    const desde = t.abierto_en
+      ? new Date(t.abierto_en).toLocaleTimeString("es-CL", { hour: "2-digit", minute: "2-digit" })
+      : "—";
+    return `
+      <div class="panel" style="margin:16px 0;border:2px solid var(--navy)">
+        <h3 class="section-title" style="margin-top:0">
+          Turno ${escapeHtml(t.numero)} abierto · desde las ${escapeHtml(desde)} · abrió ${escapeHtml(t.usuario_apertura || "—")}
+        </h3>
+        <div class="stats">
+          <div class="stat"><div class="label">Fondo inicial</div><div class="value">${money(r.fondo_inicial)}</div></div>
+          <div class="stat"><div class="label">Ventas en efectivo</div><div class="value">${money(r.total_efectivo)}</div></div>
+          <div class="stat"><div class="label">Egresos</div><div class="value">− ${money(r.total_egresos)}</div></div>
+          <div class="stat"><div class="label">Efectivo esperado</div><div class="value">${money(r.efectivo_esperado)}</div></div>
+          <div class="stat"><div class="label">Total vendido</div><div class="value">${money(r.total_ventas)}</div></div>
+          <div class="stat"><div class="label">Ventas</div><div class="value">${r.cantidad_ventas ?? 0}</div></div>
+        </div>
+        <form id="form-cerrar-turno" class="row-actions" style="align-items:end;flex-wrap:wrap">
+          <div class="field" style="margin:0;min-width:180px">
+            <label for="turno-contado">Efectivo contado</label>
+            <input id="turno-contado" type="number" min="0" step="1" placeholder="Ej. ${Math.round(Number(r.efectivo_esperado) || 0)}" required />
+          </div>
+          <div class="field" style="margin:0;flex:1;min-width:200px">
+            <label for="turno-cierre-obs">Observación (opcional)</label>
+            <input id="turno-cierre-obs" type="text" maxlength="255" />
+          </div>
+          <button class="btn btn-primary" type="submit" style="width:auto">Cerrar turno ${escapeHtml(t.numero)}</button>
+        </form>
+        <p class="muted" style="margin-bottom:0">Efectivo esperado = fondo inicial + ventas en efectivo − egresos. Al cerrar se registra la diferencia con lo contado.</p>
+      </div>
+    `;
+  }
+
+  const usados = (p?.turnos || []).length;
+  if (usados >= 2) {
+    return `
+      <div class="panel" style="margin:16px 0">
+        <p style="margin:0"><strong>Los dos turnos de hoy están cerrados.</strong> Revisa el resumen y cierra la caja del día.</p>
+      </div>
+    `;
+  }
+  return `
+    <div class="panel" style="margin:16px 0;border:2px dashed var(--navy)">
+      <h3 class="section-title" style="margin-top:0">No hay turno abierto: la cajera no puede cobrar</h3>
+      <form id="form-abrir-turno" class="row-actions" style="align-items:end;flex-wrap:wrap">
+        <div class="field" style="margin:0;min-width:180px">
+          <label for="turno-fondo">Fondo inicial (sencillo)</label>
+          <input id="turno-fondo" type="number" min="0" step="1" placeholder="Ej. 20000" required />
+        </div>
+        <div class="field" style="margin:0;flex:1;min-width:200px">
+          <label for="turno-apertura-obs">Observación (opcional)</label>
+          <input id="turno-apertura-obs" type="text" maxlength="255" />
+        </div>
+        <button class="btn btn-primary" type="submit" style="width:auto">Abrir turno ${usados + 1}</button>
+      </form>
+    </div>
+  `;
+}
+
+/** Tabla con cada turno del día y la suma de ambos. */
+function renderTurnosDelDia(p) {
+  const turnos = p?.turnos || [];
+  const s = p?.suma_turnos;
+  const fuera = p?.fuera_de_turno;
+  const hora = (iso) =>
+    iso ? new Date(iso).toLocaleTimeString("es-CL", { hour: "2-digit", minute: "2-digit" }) : "—";
+  const dif = (v) =>
+    v === null || v === undefined
+      ? "—"
+      : `<strong style="${Number(v) < 0 ? "color:var(--red, #c0392b)" : ""}">${money(v)}</strong>`;
+
+  const filas = turnos
+    .map(
+      (t) => `
+        <tr>
+          <td><strong>Turno ${escapeHtml(t.numero)}</strong>${t.estado === "abierto" ? ` <span class="muted">(abierto)</span>` : ""}</td>
+          <td>${escapeHtml(hora(t.abierto_en))} – ${escapeHtml(hora(t.cerrado_en))}</td>
+          <td style="text-align:right">${money(t.fondo_inicial)}</td>
+          <td style="text-align:right">${money(t.total_efectivo)}</td>
+          <td style="text-align:right">${money(t.total_ventas - t.total_efectivo)}</td>
+          <td style="text-align:right">− ${money(t.total_egresos)}</td>
+          <td style="text-align:right">${money(t.efectivo_esperado)}</td>
+          <td style="text-align:right">${t.efectivo_contado === null || t.efectivo_contado === undefined ? "—" : money(t.efectivo_contado)}</td>
+          <td style="text-align:right">${dif(t.diferencia)}</td>
+          <td style="text-align:right"><strong>${money(t.total_ventas)}</strong></td>
+        </tr>`
+    )
+    .join("");
+
+  const filaSuma = s && turnos.length
+    ? `
+        <tr style="border-top:2px solid var(--navy)">
+          <td colspan="2"><strong>Total del día (suma de turnos)</strong></td>
+          <td style="text-align:right"><strong>${money(s.fondo_inicial)}</strong></td>
+          <td style="text-align:right"><strong>${money(s.total_efectivo)}</strong></td>
+          <td style="text-align:right"><strong>${money(s.total_ventas - s.total_efectivo)}</strong></td>
+          <td style="text-align:right"><strong>− ${money(s.total_egresos)}</strong></td>
+          <td style="text-align:right"><strong>${money(s.efectivo_esperado)}</strong></td>
+          <td style="text-align:right"><strong>${money(s.efectivo_contado)}</strong></td>
+          <td style="text-align:right">${dif(s.diferencia)}</td>
+          <td style="text-align:right"><strong>${money(s.total_ventas)}</strong></td>
+        </tr>`
+    : "";
+
+  const avisoFuera =
+    fuera && Number(fuera.cantidad_ventas) > 0
+      ? `<p class="cart-error" role="alert">${fuera.cantidad_ventas} venta(s) por ${money(fuera.total_ventas)} quedaron fuera de turno (por ejemplo, ventas sin conexión o pedidos web). Se suman en los totales del día.</p>`
+      : "";
+
+  return `
+    <h3 class="section-title" style="margin-top:28px">Turnos del día</h3>
+    <div style="overflow:auto">
+      <table class="table">
+        <thead>
+          <tr>
+            <th>Turno</th>
+            <th>Horario</th>
+            <th style="text-align:right">Fondo</th>
+            <th style="text-align:right">Ventas efectivo</th>
+            <th style="text-align:right">Otros medios</th>
+            <th style="text-align:right">Egresos</th>
+            <th style="text-align:right">Efectivo esperado</th>
+            <th style="text-align:right">Contado</th>
+            <th style="text-align:right">Diferencia</th>
+            <th style="text-align:right">Total ventas</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${filas || `<tr><td colspan="10" class="muted">Aún no se abren turnos hoy.</td></tr>`}
+          ${filaSuma}
+        </tbody>
+      </table>
+    </div>
+    ${avisoFuera}
+  `;
+}
+
+/** Costos y gastos del día: se informan, pero no cambian el efectivo. */
+function renderGastosDelDia(p) {
+  const g = p?.gastos_no_efectivo;
+  if (!g) return "";
+  const filas = (g.por_medio_pago || [])
+    .map(
+      (m) => `
+        <tr>
+          <td>${escapeHtml(m.nombre)}</td>
+          <td style="text-align:center">${m.cantidad}</td>
+          <td style="text-align:right"><strong>${money(m.monto)}</strong></td>
+        </tr>`
+    )
+    .join("");
+  return `
+    <h3 class="section-title" style="margin-top:28px">Costos y gastos del día (no afectan el efectivo)</h3>
+    <div style="overflow:auto">
+      <table class="table">
+        <thead>
+          <tr>
+            <th>Cómo se pagó</th>
+            <th style="text-align:center">Registros</th>
+            <th style="text-align:right">Monto</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${filas || `<tr><td colspan="3" class="muted">No hay costos ni gastos registrados hoy.</td></tr>`}
+          ${
+            filas
+              ? `<tr style="border-top:2px solid var(--navy)">
+                  <td><strong>Total</strong> <span class="muted">(costos ${money(g.total_costos)} · gastos ${money(g.total_gastos)})</span></td>
+                  <td style="text-align:center"><strong>${g.cantidad}</strong></td>
+                  <td style="text-align:right"><strong>${money(g.total)}</strong></td>
+                </tr>`
+              : ""
+          }
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
+function filasEgresosCaja(egresos) {
+  return (egresos || [])
+    .map((eg) => {
+      const hora = eg.fecha_hora
+        ? new Date(eg.fecha_hora).toLocaleTimeString("es-CL", {
+            hour: "2-digit",
+            minute: "2-digit",
+          })
+        : "—";
+      return `
+        <tr>
+          <td>${escapeHtml(hora)}</td>
+          <td>${escapeHtml(eg.descripcion)}</td>
+          <td>${escapeHtml(eg.usuario || "—")}</td>
+          <td class="numero" style="text-align:right">${money(eg.monto)}</td>
+        </tr>
+      `;
+    })
+    .join("");
 }
 
 function cerrarProductoModal() {
@@ -2992,6 +3782,8 @@ function render() {
   if (state.view === "delivery") content = renderDelivery();
   if (state.view === "horario") content = renderHorario();
   if (state.view === "caja") content = renderCaja();
+  if (state.view === "egresos") content = renderEgresos();
+  if (state.view === "gastos") content = renderGastos();
   if (state.view === "reportes") content = renderReportes();
 
   const scrollPedido = document.querySelector("#pedido-overlay .pedido-scroll")?.scrollTop ?? 0;
@@ -3033,7 +3825,9 @@ function bindShell() {
         if (state.view === "carta") state.productos = await api.productos();
         if (state.view === "delivery") await loadZonas();
         if (state.view === "horario") await loadHorario();
+        if (state.view === "pos") await refreshTurno();
         if (state.view === "caja") {
+          await refreshTurno();
           state.cajaPreview = await api.cajaPreview();
 
           if (state.cajaPreview?.cerrado_en) {
@@ -3045,6 +3839,8 @@ function bindShell() {
         if (state.view === "reportes") {
           state.reporte = await api.reporteDiario(state.reporteFecha);
         }
+        if (state.view === "egresos") await loadEgresos();
+        if (state.view === "gastos") await loadGastos();
       } catch (e) {
         toast(e.message, true);
       }
@@ -4314,6 +5110,53 @@ document.getElementById("metodo_pago")?.addEventListener("change", (e) => {
     }
   });
 
+  document.getElementById("form-abrir-turno")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const fondo = Number(document.getElementById("turno-fondo").value);
+    const obs = document.getElementById("turno-apertura-obs").value.trim();
+    if (!Number.isFinite(fondo) || fondo < 0) {
+      toast("Ingresa el fondo inicial (0 o más)", true);
+      return;
+    }
+    try {
+      const turno = await api.abrirTurno(fondo, obs);
+      state.turnoActual = turno;
+      state.cajaPreview = await api.cajaPreview();
+      toast(`Turno ${turno.numero} abierto con fondo ${money(fondo)}`);
+      render();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
+
+  document.getElementById("form-cerrar-turno")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const t = state.turnoActual;
+    if (!t) return;
+    const contado = Number(document.getElementById("turno-contado").value);
+    const obs = document.getElementById("turno-cierre-obs").value.trim();
+    if (!Number.isFinite(contado) || contado < 0) {
+      toast("Ingresa el efectivo contado (0 o más)", true);
+      return;
+    }
+    if (!confirm(`¿Cerrar el turno ${t.numero} con ${money(contado)} contados?`)) return;
+    try {
+      const cerrado = await api.cerrarTurno(t.id, contado, obs);
+      state.turnoActual = null;
+      state.cajaPreview = await api.cajaPreview();
+      const d = Number(cerrado?.resumen?.diferencia || 0);
+      toast(
+        d === 0
+          ? `Turno ${cerrado.numero} cerrado. La caja cuadra.`
+          : `Turno ${cerrado.numero} cerrado. Diferencia: ${money(d)}`,
+        d !== 0
+      );
+      render();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
+
     document.getElementById("btn-cerrar-caja")?.addEventListener("click", async () => {
     const fecha = state.cajaPreview?.fecha || fechaLocalHoy();
 
@@ -4326,6 +5169,178 @@ document.getElementById("metodo_pago")?.addEventListener("change", (e) => {
     } catch (e) {
       toast(e.message, true);
     }
+  });
+
+  document.getElementById("form-egreso")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const monto = Number(document.getElementById("egreso-monto").value);
+    const descripcion = document.getElementById("egreso-descripcion").value.trim();
+
+    if (!Number.isFinite(monto) || monto <= 0) {
+      toast("Ingresa un monto mayor a 0", true);
+      return;
+    }
+    if (!descripcion) {
+      toast("Indica el motivo del egreso", true);
+      return;
+    }
+    const disponible = Number(state.efectivoCaja?.efectivo_en_caja ?? 0);
+    if (monto > disponible) {
+      toast(`No hay suficiente efectivo en caja (disponible ${money(disponible)})`, true);
+      return;
+    }
+
+    try {
+      await api.crearEgreso({ monto, descripcion });
+      await loadEgresos();
+      toast(`Egreso registrado: ${money(monto)}`);
+      render();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
+
+  document.getElementById("form-gasto")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const valor = (id) => document.getElementById(id).value.trim();
+    const monto = Number(valor("gasto-monto"));
+    const body = {
+      fecha: valor("gasto-fecha"),
+      tipo: valor("gasto-tipo"),
+      categoria: valor("gasto-categoria"),
+      descripcion: valor("gasto-descripcion"),
+      monto,
+      medio_pago: valor("gasto-medio"),
+      proveedor: valor("gasto-proveedor"),
+      documento: valor("gasto-documento"),
+    };
+
+    if (!body.fecha) {
+      toast("Indica la fecha", true);
+      return;
+    }
+    if (!Number.isFinite(monto) || monto <= 0) {
+      toast("Ingresa un monto mayor a 0", true);
+      return;
+    }
+    if (!body.descripcion) {
+      toast("Describe el costo o gasto", true);
+      return;
+    }
+
+    try {
+      await api.crearGasto(body);
+      const { desde, hasta } = rangoGastos();
+      if (body.fecha < desde || body.fecha > hasta) {
+        if (state.gastosPeriodo === "rango") {
+          state.gastosDesde = body.fecha < desde ? body.fecha : desde;
+          state.gastosHasta = body.fecha > hasta ? body.fecha : hasta;
+        } else {
+          state.gastosRef = body.fecha;
+        }
+      }
+      await loadGastos();
+      toast(`Registrado: ${money(monto)}`);
+      render();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
+
+  document.querySelectorAll("[data-anular-gasto]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      if (!confirm("¿Anular este registro?")) return;
+      try {
+        await api.anularGasto(btn.dataset.anularGasto);
+        await loadGastos();
+        toast("Registro anulado");
+        render();
+      } catch (err) {
+        toast(err.message, true);
+      }
+    });
+  });
+
+  const recargarGastos = async () => {
+    try {
+      await loadGastos();
+    } catch (err) {
+      toast(err.message, true);
+    }
+    render();
+  };
+
+  document.querySelectorAll("[data-gastos-periodo]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const nuevo = btn.dataset.gastosPeriodo;
+      if (nuevo === "rango" && state.gastosPeriodo !== "rango") {
+        const actual = rangoGastos();
+        state.gastosDesde = actual.desde;
+        state.gastosHasta = actual.hasta;
+      }
+      state.gastosPeriodo = nuevo;
+      recargarGastos();
+    });
+  });
+
+  document.getElementById("btn-gastos-ant")?.addEventListener("click", () => {
+    moverPeriodoGastos(-1);
+    recargarGastos();
+  });
+
+  document.getElementById("btn-gastos-sig")?.addEventListener("click", () => {
+    moverPeriodoGastos(1);
+    recargarGastos();
+  });
+
+  document.getElementById("btn-gastos-hoy")?.addEventListener("click", () => {
+    state.gastosRef = fechaLocalHoy();
+    recargarGastos();
+  });
+
+  document.getElementById("btn-gastos-aplicar-rango")?.addEventListener("click", () => {
+    const desde = document.getElementById("gastos-desde").value;
+    const hasta = document.getElementById("gastos-hasta").value;
+    if (!desde || !hasta) {
+      toast("Elige las dos fechas", true);
+      return;
+    }
+    if (desde > hasta) {
+      toast("La fecha 'desde' debe ser anterior a 'hasta'", true);
+      return;
+    }
+    state.gastosDesde = desde;
+    state.gastosHasta = hasta;
+    recargarGastos();
+  });
+
+  document.querySelectorAll("[data-filtro-gasto]").forEach((sel) => {
+    sel.addEventListener("change", () => {
+      state.gastosFiltro = {
+        ...state.gastosFiltro,
+        [sel.dataset.filtroGasto]: sel.value,
+      };
+      recargarGastos();
+    });
+  });
+
+  document.getElementById("btn-gastos-limpiar-filtros")?.addEventListener("click", () => {
+    state.gastosFiltro = { tipo: "", categoria: "", medio_pago: "" };
+    recargarGastos();
+  });
+
+  document.querySelectorAll("[data-anular-egreso]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      if (!confirm("¿Anular este egreso? El monto vuelve a sumarse al efectivo en caja.")) return;
+      try {
+        await api.anularEgreso(btn.dataset.anularEgreso);
+        await loadEgresos();
+        toast("Egreso anulado");
+        render();
+      } catch (err) {
+        toast(err.message, true);
+      }
+    });
   });
 
   document.getElementById("btn-imprimir-cierre")?.addEventListener("click", () => {
@@ -4350,6 +5365,17 @@ async function cobrar() {
   if (!state.cart.length) {
     toast("Agrega al menos un producto para enviar el pedido", true);
     return;
+  }
+
+  // Con internet, solo se cobra con un turno abierto. Sin internet se permite
+  // cobrar (la venta queda en el navegador y se sincroniza después).
+  if (state.online) {
+    await refreshTurno();
+    if (!state.turnoActual) {
+      toast("No hay turno abierto. La administradora debe abrir el turno en Caja.", true);
+      render();
+      return;
+    }
   }
 
   if (state.tipo_entrega === "delivery") {
@@ -4778,7 +5804,9 @@ function imprimirCierreCaja(cierre) {
         <div class="estado">CAJA CERRADA</div>
 
         <div class="resumen">
-          <div>Efectivo: <strong>${money(cierre.total_efectivo)}</strong></div>
+          <div>Ventas en efectivo: <strong>${money(cierre.total_efectivo)}</strong></div>
+          <div>Egresos: <strong>− ${money(cierre.total_egresos || 0)}</strong></div>
+          <div>Efectivo final: <strong>${money(cierre.efectivo_en_caja ?? cierre.total_efectivo)}</strong></div>
           <div>Débito: <strong>${money(cierre.total_debito)}</strong></div>
           <div>Crédito: <strong>${money(cierre.total_credito)}</strong></div>
           <div>Transferencias: <strong>${money(cierre.total_transferencias)}</strong></div>
@@ -4787,7 +5815,45 @@ function imprimirCierreCaja(cierre) {
           <div class="total">
             Total: ${money(cierre.total_general)}
           </div>
+          <div>Costos y gastos (no afectan el efectivo): <strong>− ${money(cierre.gastos_no_efectivo?.total || 0)}</strong></div>
+          <div>Resultado del día: <strong>${money(cierre.resultado_dia ?? 0)}</strong></div>
         </div>
+
+        <h2>Turnos</h2>
+
+        <table>
+          <thead>
+            <tr>
+              <th>Turno</th>
+              <th style="text-align:right">Fondo</th>
+              <th style="text-align:right">Ventas efectivo</th>
+              <th style="text-align:right">Egresos</th>
+              <th style="text-align:right">Esperado</th>
+              <th style="text-align:right">Contado</th>
+              <th style="text-align:right">Diferencia</th>
+              <th style="text-align:right">Total ventas</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${
+              (cierre.turnos || [])
+                .map(
+                  (t) => `
+                    <tr>
+                      <td>Turno ${escapeHtml(t.numero)}</td>
+                      <td style="text-align:right">${money(t.fondo_inicial)}</td>
+                      <td style="text-align:right">${money(t.total_efectivo)}</td>
+                      <td style="text-align:right">− ${money(t.total_egresos)}</td>
+                      <td style="text-align:right">${money(t.efectivo_esperado)}</td>
+                      <td style="text-align:right">${t.efectivo_contado == null ? "—" : money(t.efectivo_contado)}</td>
+                      <td style="text-align:right">${t.diferencia == null ? "—" : money(t.diferencia)}</td>
+                      <td style="text-align:right">${money(t.total_ventas)}</td>
+                    </tr>`
+                )
+                .join("") || `<tr><td colspan="8">Sin turnos registrados.</td></tr>`
+            }
+          </tbody>
+        </table>
 
         <h2>Detalle de movimientos</h2>
 
@@ -4813,6 +5879,23 @@ function imprimirCierreCaja(cierre) {
                 </tr>
               `
             }
+          </tbody>
+        </table>
+
+        <h2>Egresos de efectivo</h2>
+
+        <table>
+          <thead>
+            <tr>
+              <th>Hora</th>
+              <th>Motivo</th>
+              <th>Usuario</th>
+              <th style="text-align:right">Monto</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${filasEgresosCaja(cierre.egresos) ||
+              `<tr><td colspan="4">No hubo egresos durante el día.</td></tr>`}
           </tbody>
         </table>
       </body>

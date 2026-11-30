@@ -19,7 +19,17 @@ from rest_framework import status
 from rest_framework.test import APIClient
 
 from pos.horario_pedidos import MENSAJE_CERRADO, estado_pedidos_web
-from pos.models import CajaDiaria, CustomUser, Inventario, Producto, Venta, ZonaDelivery
+from pos.models import (
+    Bitacora,
+    CajaDiaria,
+    CustomUser,
+    Egreso,
+    Gasto,
+    Inventario,
+    Producto,
+    Venta,
+    ZonaDelivery,
+)
 
 
 class BaseAPITest(TestCase):
@@ -752,6 +762,21 @@ class PedidosWebpayTests(BaseAPITest):
         self.assertEqual(recibido.status_code, status.HTTP_200_OK)
         pedido.refresh_from_db()
         self.assertEqual(pedido.estado, Pedido.Estado.RECIBIDO)
+        self.assertIsNotNone(pedido.venta_id)
+        self.assertEqual(pedido.venta.total, pedido.total)
+        self.assertEqual(pedido.venta.metodo_pago, Venta.MetodoPago.EFECTIVO)
+
+        # Verifica que la venta del pedido web en tienda aparezca en caja y reporte diario (sin duplicar)
+        self.auth(self.admin)
+        preview = self.client.get("/api/caja-diaria/preview/")
+        self.assertEqual(preview.status_code, status.HTTP_200_OK)
+        self.assertEqual(Decimal(preview.data["total_efectivo"]), pedido.total)
+        self.assertEqual(preview.data["cantidad_ventas"], 1)
+
+        reporte = self.client.get("/api/reportes/diario/")
+        self.assertEqual(reporte.status_code, status.HTTP_200_OK)
+        self.assertEqual(Decimal(reporte.data["total_general"]), pedido.total)
+        self.assertEqual(reporte.data["cantidad_ventas"], 1)
 
     def test_delivery_sin_direccion_rechazado(self):
         r = self.client.post(
@@ -1154,4 +1179,537 @@ class RegistroYPaginacionTests(BaseAPITest):
         self.assertEqual(r.status_code, status.HTTP_200_OK)
         self.admin.refresh_from_db()
         self.assertTrue(self.admin.password.startswith("pbkdf2_sha256$100000$"))
+
+
+class CopropietarioTests(BaseAPITest):
+    def setUp(self):
+        super().setUp()
+        self.dueno = CustomUser.objects.create_user(
+            username="copropietario_test",
+            password="pass1234",
+            rol=CustomUser.Rol.COPROPIETARIO,
+        )
+
+    def _venta_del_cajero(self):
+        self.auth(self.cajero)
+        r = self.client.post(
+            "/api/ventas/",
+            {
+                "metodo_pago": "efectivo",
+                "tipo_entrega": "retiro",
+                "cobro_delivery": "0",
+                "detalles": [{"producto": self.producto.id, "cantidad": 1}],
+            },
+            format="json",
+        )
+        self.assertEqual(r.status_code, status.HTTP_201_CREATED)
+        return r.data["id"]
+
+    def test_copropietario_anula_y_no_cierra_ni_ve_bitacora(self):
+        venta_id = self._venta_del_cajero()
+
+        self.auth(self.dueno)
+        anulada = self.client.patch(
+            f"/api/ventas/{venta_id}/",
+            {"estado": "anulada"},
+            format="json",
+        )
+        self.assertEqual(anulada.status_code, status.HTTP_200_OK)
+        self.assertEqual(anulada.data["estado"], "anulada")
+
+        cierre = self.client.post(
+            "/api/caja-diaria/",
+            {"fecha": str(timezone.localdate())},
+            format="json",
+        )
+        self.assertEqual(cierre.status_code, status.HTTP_403_FORBIDDEN)
+
+        bitacora = self.client.get("/api/bitacora/")
+        self.assertEqual(bitacora.status_code, status.HTTP_403_FORBIDDEN)
+
+        self.auth(self.admin)
+        filas = self.client.get("/api/bitacora/").data
+        acciones = {(f["usuario"], f["detalle"]) for f in filas}
+        self.assertIn(("copropietario_test", "cierre de caja"), acciones)
+        self.assertIn(("copropietario_test", "consulta de bitácora"), acciones)
+
+    def test_copropietario_ajusta_inventario(self):
+        self.auth(self.dueno)
+        r = self.client.post(
+            "/api/inventario/",
+            {"nombre": "Arroz", "peso_kg": "4.125", "notas": "compra"},
+            format="json",
+        )
+        self.assertEqual(r.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(r.data["peso_kg"], "4.125")
+
+
+class ComandaYBitacoraTests(BaseAPITest):
+    def setUp(self):
+        super().setUp()
+        self.trabajador = CustomUser.objects.create_user(
+            username="trabajador_test",
+            password="pass1234",
+            rol=CustomUser.Rol.TRABAJADOR,
+        )
+        self.cocina = CustomUser.objects.create_user(
+            username="cocina_test",
+            password="pass1234",
+            rol=CustomUser.Rol.COCINA,
+        )
+        self.shawarma = Producto.objects.create(
+            nombre="Shawarma",
+            precio=Decimal("6500.00"),
+            categoria=Producto.Categoria.SHAWARMAS,
+        )
+        self.gohan = Producto.objects.create(
+            nombre="Gohan",
+            precio=Decimal("7000.00"),
+            categoria=Producto.Categoria.GOHAN,
+        )
+
+    def test_comanda_sin_telefono_ni_direccion(self):
+        self.auth(self.trabajador)
+        creado = self.client.post(
+            "/api/comandas/",
+            {
+                "modalidad": "retiro",
+                "lineas": [
+                    {"producto": self.shawarma.id, "cantidad": 1, "observacion": ""},
+                    {
+                        "producto": self.gohan.id,
+                        "cantidad": 2,
+                        "observacion": "sin sésamo",
+                    },
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(creado.status_code, status.HTTP_201_CREATED)
+        identificador = creado.data["id"]
+
+        self.auth(self.cocina)
+        comanda = self.client.get(f"/api/comandas/{identificador}/")
+        self.assertEqual(comanda.status_code, status.HTTP_200_OK)
+        self.assertEqual(comanda.data["id"], identificador)
+        self.assertEqual(comanda.data["modalidad"], "retiro")
+        self.assertEqual(
+            comanda.data["lineas"],
+            [
+                {"producto": "Shawarma", "cantidad": 1, "observacion": ""},
+                {"producto": "Gohan", "cantidad": 2, "observacion": "sin sésamo"},
+            ],
+        )
+        self.assertNotIn("telefono", comanda.data)
+        self.assertNotIn("direccion", comanda.data)
+
+    def test_cierre_denegado_queda_en_bitacora_y_clave_invalida(self):
+        self.auth(self.trabajador)
+        cierre = self.client.post(
+            "/api/caja-diaria/",
+            {"fecha": str(timezone.localdate())},
+            format="json",
+        )
+        self.assertEqual(cierre.status_code, status.HTTP_403_FORBIDDEN)
+
+        self.auth(self.admin)
+        bitacora = self.client.get("/api/bitacora/")
+        self.assertEqual(bitacora.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(bitacora.data), 1)
+        fila = bitacora.data[0]
+        self.assertEqual(fila["usuario"], "trabajador_test")
+        self.assertEqual(fila["accion"], "acceso_denegado")
+        self.assertEqual(fila["detalle"], "cierre de caja")
+        self.assertTrue(fila["fecha_hora"])
+        self.assertTrue(fila["direccion_ip"])
+        self.assertEqual(Bitacora.objects.count(), 1)
+
+        self.client.force_authenticate(user=None)
+        ingreso = self.client.post(
+            "/api/token/",
+            {"username": "trabajador_test", "password": "clave-distinta"},
+            format="json",
+        )
+        self.assertEqual(ingreso.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertNotIn("access", ingreso.data)
+
+        self.auth(self.admin)
+        aceptado = self.client.post(
+            "/api/caja-diaria/",
+            {"fecha": str(timezone.localdate())},
+            format="json",
+        )
+        self.assertEqual(aceptado.status_code, status.HTTP_201_CREATED)
+
+
+class EgresoTests(BaseAPITest):
+    """Salidas de efectivo: cajero y admin registran; se descuentan de la caja."""
+
+    def venta_efectivo(self, cantidad=2):
+        self.auth(self.cajero)
+        r = self.client.post(
+            "/api/ventas/",
+            {
+                "metodo_pago": "efectivo",
+                "tipo_entrega": "retiro",
+                "cobro_delivery": "0",
+                "detalles": [{"producto": self.producto.id, "cantidad": cantidad}],
+            },
+            format="json",
+        )
+        self.assertEqual(r.status_code, status.HTTP_201_CREATED)
+
+    def test_cajero_registra_egreso_y_descuenta_efectivo(self):
+        self.venta_efectivo()  # 10.000 en efectivo
+        self.auth(self.cajero)
+        r = self.client.post(
+            "/api/v1/egresos/",
+            {"monto": "3000", "descripcion": "Compra de hielo"},
+            format="json",
+        )
+        self.assertEqual(r.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(r.data["usuario"], self.cajero.username)
+        self.assertEqual(r.data["estado"], "activo")
+
+        r = self.client.get("/api/v1/egresos/efectivo-disponible/")
+        self.assertEqual(r.status_code, status.HTTP_200_OK)
+        self.assertEqual(Decimal(r.data["total_efectivo"]), Decimal("10000.00"))
+        self.assertEqual(Decimal(r.data["total_egresos"]), Decimal("3000.00"))
+        self.assertEqual(Decimal(r.data["efectivo_en_caja"]), Decimal("7000.00"))
+
+    def test_admin_registra_egreso(self):
+        self.venta_efectivo()
+        self.auth(self.admin)
+        r = self.client.post(
+            "/api/egresos/",
+            {"monto": "1500", "descripcion": "Pago gas"},
+            format="json",
+        )
+        self.assertEqual(r.status_code, status.HTTP_201_CREATED)
+
+    def test_egreso_requiere_login(self):
+        r = self.client.post(
+            "/api/egresos/",
+            {"monto": "1000", "descripcion": "X"},
+            format="json",
+        )
+        self.assertIn(
+            r.status_code,
+            (status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN),
+        )
+
+    def test_egreso_monto_invalido_o_sin_motivo(self):
+        self.venta_efectivo()
+        self.auth(self.cajero)
+        r = self.client.post(
+            "/api/egresos/", {"monto": "0", "descripcion": "X"}, format="json"
+        )
+        self.assertEqual(r.status_code, status.HTTP_400_BAD_REQUEST)
+        r = self.client.post(
+            "/api/egresos/", {"monto": "100", "descripcion": "  "}, format="json"
+        )
+        self.assertEqual(r.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_egreso_no_supera_efectivo_en_caja(self):
+        self.venta_efectivo(cantidad=1)  # 5.000
+        self.auth(self.cajero)
+        r = self.client.post(
+            "/api/egresos/",
+            {"monto": "6000", "descripcion": "Proveedor"},
+            format="json",
+        )
+        self.assertEqual(r.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(Egreso.objects.count(), 0)
+
+    def test_egreso_rechazado_si_caja_cerrada(self):
+        self.venta_efectivo()
+        self.auth(self.admin)
+        self.client.post(
+            "/api/caja-diaria/", {"fecha": str(timezone.localdate())}, format="json"
+        )
+        self.auth(self.cajero)
+        r = self.client.post(
+            "/api/egresos/", {"monto": "100", "descripcion": "X"}, format="json"
+        )
+        self.assertEqual(r.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_cierre_y_preview_incluyen_egresos(self):
+        self.venta_efectivo()
+        self.auth(self.cajero)
+        self.client.post(
+            "/api/egresos/", {"monto": "2500", "descripcion": "Bolsas"}, format="json"
+        )
+        self.auth(self.admin)
+        preview = self.client.get("/api/caja-diaria/preview/").data
+        self.assertEqual(Decimal(preview["total_egresos"]), Decimal("2500.00"))
+        self.assertEqual(Decimal(preview["efectivo_en_caja"]), Decimal("7500.00"))
+        self.assertEqual(len(preview["egresos"]), 1)
+
+        r = self.client.post(
+            "/api/caja-diaria/", {"fecha": str(timezone.localdate())}, format="json"
+        )
+        self.assertEqual(r.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(Decimal(r.data["total_egresos"]), Decimal("2500.00"))
+        self.assertEqual(Decimal(r.data["efectivo_en_caja"]), Decimal("7500.00"))
+
+        reporte = self.client.get("/api/reportes/diario/").data
+        self.assertEqual(Decimal(reporte["efectivo_en_caja"]), Decimal("7500.00"))
+
+    def test_cajero_ve_solo_sus_egresos_y_no_anula(self):
+        self.venta_efectivo()
+        self.auth(self.admin)
+        propio_admin = self.client.post(
+            "/api/egresos/", {"monto": "1000", "descripcion": "Admin"}, format="json"
+        ).data
+        self.auth(self.cajero)
+        propio = self.client.post(
+            "/api/egresos/", {"monto": "1000", "descripcion": "Cajero"}, format="json"
+        ).data
+
+        r = self.client.get("/api/egresos/")
+        ids = [e["id"] for e in r.data["results"]]
+        self.assertEqual(ids, [propio["id"]])
+
+        r = self.client.get(f"/api/egresos/{propio_admin['id']}/")
+        self.assertEqual(r.status_code, status.HTTP_404_NOT_FOUND)
+
+        r = self.client.patch(
+            f"/api/egresos/{propio['id']}/", {"estado": "anulado"}, format="json"
+        )
+        self.assertEqual(r.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_admin_anula_egreso_y_recalcula_caja_cerrada(self):
+        self.venta_efectivo()
+        self.auth(self.cajero)
+        egreso = self.client.post(
+            "/api/egresos/", {"monto": "4000", "descripcion": "Proveedor"}, format="json"
+        ).data
+        self.auth(self.admin)
+        fecha = str(timezone.localdate())
+        self.client.post("/api/caja-diaria/", {"fecha": fecha}, format="json")
+        caja = CajaDiaria.objects.get(fecha=fecha)
+        self.assertEqual(caja.total_egresos, Decimal("4000.00"))
+
+        r = self.client.patch(
+            f"/api/egresos/{egreso['id']}/", {"estado": "anulado"}, format="json"
+        )
+        self.assertEqual(r.status_code, status.HTTP_200_OK)
+        self.assertEqual(r.data["estado"], "anulado")
+        caja.refresh_from_db()
+        self.assertEqual(caja.total_egresos, Decimal("0.00"))
+        self.assertEqual(caja.efectivo_en_caja, Decimal("10000.00"))
+
+    def test_egreso_no_se_borra(self):
+        self.venta_efectivo()
+        self.auth(self.admin)
+        egreso = self.client.post(
+            "/api/egresos/", {"monto": "100", "descripcion": "X"}, format="json"
+        ).data
+        r = self.client.delete(f"/api/egresos/{egreso['id']}/")
+        self.assertEqual(r.status_code, status.HTTP_405_METHOD_NOT_ALLOWED)
+
+
+class GastoTests(BaseAPITest):
+    """Costos y gastos: registro aparte que no afecta la caja."""
+
+    def payload(self, **extra):
+        data = {
+            "fecha": str(timezone.localdate()),
+            "tipo": "costo",
+            "categoria": "insumos",
+            "descripcion": "Salmón para la semana",
+            "monto": "45000",
+            "medio_pago": "duena",
+            "proveedor": "Pesquera Sur",
+            "documento": "F-1234",
+        }
+        data.update(extra)
+        return data
+
+    def test_cajero_y_admin_registran(self):
+        self.auth(self.cajero)
+        r = self.client.post("/api/gastos/", self.payload(), format="json")
+        self.assertEqual(r.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(r.data["usuario"], self.cajero.username)
+        self.assertEqual(r.data["estado"], "activo")
+
+        self.auth(self.admin)
+        r = self.client.post(
+            "/api/v1/gastos/",
+            self.payload(tipo="gasto", categoria="arriendo", descripcion="Arriendo local"),
+            format="json",
+        )
+        self.assertEqual(r.status_code, status.HTTP_201_CREATED)
+
+    def test_gasto_no_afecta_caja(self):
+        self.auth(self.cajero)
+        self.client.post(
+            "/api/ventas/",
+            {
+                "metodo_pago": "efectivo",
+                "tipo_entrega": "retiro",
+                "cobro_delivery": "0",
+                "detalles": [{"producto": self.producto.id, "cantidad": 1}],
+            },
+            format="json",
+        )
+        self.client.post(
+            "/api/gastos/",
+            self.payload(monto="3000", medio_pago="efectivo"),
+            format="json",
+        )
+        r = self.client.get("/api/egresos/efectivo-disponible/")
+        self.assertEqual(Decimal(r.data["efectivo_en_caja"]), Decimal("5000.00"))
+        self.assertEqual(Decimal(r.data["total_egresos"]), Decimal("0.00"))
+
+    def test_gasto_puede_superar_efectivo_y_ser_de_dias_anteriores(self):
+        self.auth(self.cajero)
+        ayer = timezone.localdate() - timedelta(days=1)
+        r = self.client.post(
+            "/api/gastos/",
+            self.payload(fecha=str(ayer), monto="999999"),
+            format="json",
+        )
+        self.assertEqual(r.status_code, status.HTTP_201_CREATED)
+
+    def test_validaciones(self):
+        self.auth(self.cajero)
+        manana = timezone.localdate() + timedelta(days=1)
+        for extra in (
+            {"monto": "0"},
+            {"descripcion": "   "},
+            {"fecha": str(manana)},
+            {"tipo": "otro"},
+            {"categoria": "inexistente"},
+        ):
+            r = self.client.post("/api/gastos/", self.payload(**extra), format="json")
+            self.assertEqual(r.status_code, status.HTTP_400_BAD_REQUEST, extra)
+        self.assertEqual(Gasto.objects.count(), 0)
+
+    def test_cajero_ve_solo_los_suyos_y_no_anula_ni_ve_resumen(self):
+        self.auth(self.admin)
+        del_admin = self.client.post("/api/gastos/", self.payload(), format="json").data
+        self.auth(self.cajero)
+        propio = self.client.post("/api/gastos/", self.payload(), format="json").data
+
+        r = self.client.get("/api/gastos/")
+        self.assertEqual([g["id"] for g in r.data["results"]], [propio["id"]])
+        r = self.client.get(f"/api/gastos/{del_admin['id']}/")
+        self.assertEqual(r.status_code, status.HTTP_404_NOT_FOUND)
+        r = self.client.patch(
+            f"/api/gastos/{propio['id']}/", {"estado": "anulado"}, format="json"
+        )
+        self.assertEqual(r.status_code, status.HTTP_403_FORBIDDEN)
+        r = self.client.get("/api/gastos/resumen-semanal/")
+        self.assertEqual(r.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_admin_anula_y_no_se_borra(self):
+        self.auth(self.admin)
+        g = self.client.post("/api/gastos/", self.payload(), format="json").data
+        r = self.client.patch(f"/api/gastos/{g['id']}/", {"estado": "anulado"}, format="json")
+        self.assertEqual(r.status_code, status.HTTP_200_OK)
+        self.assertEqual(r.data["estado"], "anulado")
+        r = self.client.delete(f"/api/gastos/{g['id']}/")
+        self.assertEqual(r.status_code, status.HTTP_405_METHOD_NOT_ALLOWED)
+
+    def test_filtro_por_rango(self):
+        self.auth(self.admin)
+        hoy = timezone.localdate()
+        self.client.post("/api/gastos/", self.payload(), format="json")
+        self.client.post(
+            "/api/gastos/",
+            self.payload(fecha=str(hoy - timedelta(days=10))),
+            format="json",
+        )
+        r = self.client.get(f"/api/gastos/?desde={hoy - timedelta(days=2)}&hasta={hoy}")
+        self.assertEqual(r.data["count"], 1)
+
+    def test_resumen_semanal(self):
+        hoy = timezone.localdate()
+        lunes = hoy - timedelta(days=hoy.weekday())
+        self.auth(self.cajero)
+        self.client.post(
+            "/api/ventas/",
+            {
+                "metodo_pago": "efectivo",
+                "tipo_entrega": "retiro",
+                "cobro_delivery": "0",
+                "detalles": [{"producto": self.producto.id, "cantidad": 10}],
+            },
+            format="json",
+        )  # 50.000
+        self.auth(self.admin)
+        self.client.post("/api/gastos/", self.payload(monto="20000"), format="json")
+        self.client.post(
+            "/api/gastos/",
+            self.payload(tipo="gasto", categoria="servicios", monto="8000"),
+            format="json",
+        )
+        anulado = self.client.post(
+            "/api/gastos/", self.payload(monto="1000"), format="json"
+        ).data
+        self.client.patch(
+            f"/api/gastos/{anulado['id']}/", {"estado": "anulado"}, format="json"
+        )
+        # Semana anterior: no debe contar
+        self.client.post(
+            "/api/gastos/",
+            self.payload(fecha=str(lunes - timedelta(days=1)), monto="7777"),
+            format="json",
+        )
+
+        r = self.client.get(f"/api/gastos/resumen-semanal/?fecha={hoy}")
+        self.assertEqual(r.status_code, status.HTTP_200_OK)
+        self.assertEqual(str(r.data["desde"]), str(lunes))
+        self.assertEqual(Decimal(r.data["total_ventas"]), Decimal("50000.00"))
+        self.assertEqual(Decimal(r.data["total_costos"]), Decimal("20000.00"))
+        self.assertEqual(Decimal(r.data["total_gastos"]), Decimal("8000.00"))
+        self.assertEqual(Decimal(r.data["resultado"]), Decimal("22000.00"))
+        self.assertEqual(len(r.data["por_categoria"]), 2)
+
+    def test_resumen_por_rango_y_mes(self):
+        hoy = timezone.localdate()
+        self.auth(self.admin)
+        self.client.post("/api/gastos/", self.payload(monto="1000"), format="json")
+        self.client.post(
+            "/api/gastos/",
+            self.payload(tipo="gasto", categoria="sueldos", monto="2000",
+                         fecha=str(hoy - timedelta(days=3))),
+            format="json",
+        )
+        # Solo hoy
+        r = self.client.get(f"/api/gastos/resumen/?desde={hoy}&hasta={hoy}")
+        self.assertEqual(r.status_code, status.HTTP_200_OK)
+        self.assertEqual(Decimal(r.data["total_costos"]), Decimal("1000.00"))
+        self.assertEqual(Decimal(r.data["total_gastos"]), Decimal("0.00"))
+        # Rango de 5 días
+        r = self.client.get(
+            f"/api/gastos/resumen/?desde={hoy - timedelta(days=4)}&hasta={hoy}"
+        )
+        self.assertEqual(Decimal(r.data["total_gastos"]), Decimal("2000.00"))
+        # Rango invertido
+        r = self.client.get(
+            f"/api/gastos/resumen/?desde={hoy}&hasta={hoy - timedelta(days=1)}"
+        )
+        self.assertEqual(r.status_code, status.HTTP_400_BAD_REQUEST)
+        # Cajero no ve el resumen
+        self.auth(self.cajero)
+        r = self.client.get("/api/gastos/resumen/")
+        self.assertEqual(r.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_filtros_de_listado(self):
+        self.auth(self.admin)
+        self.client.post("/api/gastos/", self.payload(), format="json")
+        self.client.post(
+            "/api/gastos/",
+            self.payload(tipo="gasto", categoria="arriendo", medio_pago="transferencia"),
+            format="json",
+        )
+        self.assertEqual(self.client.get("/api/gastos/?tipo=gasto").data["count"], 1)
+        self.assertEqual(
+            self.client.get("/api/gastos/?categoria=insumos").data["count"], 1
+        )
+        self.assertEqual(
+            self.client.get("/api/gastos/?medio_pago=transferencia").data["count"], 1
+        )
 

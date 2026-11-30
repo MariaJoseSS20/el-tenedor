@@ -52,7 +52,14 @@ export const TOPPINGS_ROLL = [
   { key: "sriracha", label: "Sriracha mayo", producto: "Topping sriracha mayo" },
 ];
 
-export const SALSAS_ROLL = ["Unagui", "Soya", "Ajo", "Picante"];
+export const SALSAS_ROLL = [
+  "Unagui",
+  "Soya",
+  "Ajo",
+  "Picante",
+  "Teriyaki",
+  "Acevichada",
+];
 
 const PREFIJO_ENV = "Arma tu Roll · ";
 
