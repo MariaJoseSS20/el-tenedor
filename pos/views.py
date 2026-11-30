@@ -97,6 +97,8 @@ from .serializers import (
 
     normalizar_fecha_sync,
 
+    validar_descuento,
+
     validar_entrega_y_cobro,
 
 )
@@ -855,6 +857,8 @@ class SyncVentasView(APIView):
 
                         cobro_delivery=cobro,
 
+                        descuento=item.get("descuento") or Decimal("0.00"),
+
                         estado=Venta.Estado.COMPLETADA,
 
                         notas=item.get("notas") or "",
@@ -893,7 +897,9 @@ class SyncVentasView(APIView):
 
                         total_detalles += subtotal
 
-                    venta.total = total_detalles + cobro
+                    descuento = validar_descuento(item.get("descuento"), total_detalles)
+
+                    venta.total = total_detalles + cobro - descuento
 
                     venta.save(update_fields=["total"])
 

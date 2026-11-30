@@ -64,6 +64,23 @@ def normalizar_fecha_sync(fecha):
             }
         )
     return fecha
+def validar_descuento(descuento, total_productos):
+    """
+    El descuento es un monto exacto en pesos, 0 o mayor, y menor que el
+    valor de los productos (el delivery no se descuenta).
+    """
+    descuento = descuento or Decimal("0.00")
+    if descuento < 0:
+        raise serializers.ValidationError(
+            {"descuento": "El descuento no puede ser negativo."}
+        )
+    if descuento > 0 and descuento >= total_productos:
+        raise serializers.ValidationError(
+            {"descuento": "El descuento debe ser menor que el total de los productos."}
+        )
+    return descuento
+
+
 def dia_ya_cerrado(fecha_hora):
     """True si existe CajaDiaria para la fecha local de fecha_hora."""
     fecha = timezone.localtime(fecha_hora).date()
@@ -146,6 +163,13 @@ class VentaSerializer(serializers.ModelSerializer):
         choices=Venta.MetodoPago.choices,
         required=False,
     )
+    descuento = serializers.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        required=False,
+        default=Decimal("0.00"),
+        min_value=Decimal("0"),
+    )
     cajero = CustomUserSerializer(read_only=True)
     cajero_id = serializers.PrimaryKeyRelatedField(source="cajero", read_only=True)
     zona_delivery = serializers.PrimaryKeyRelatedField(
@@ -169,6 +193,7 @@ class VentaSerializer(serializers.ModelSerializer):
             "metodo_pago",
             "tipo_entrega",
             "cobro_delivery",
+            "descuento",
             "zona_delivery",
             "estado",
             "notas",
@@ -290,7 +315,8 @@ class VentaSerializer(serializers.ModelSerializer):
             )
             total_detalles += subtotal
         cobro = validated_data.get("cobro_delivery") or Decimal("0.00")
-        venta.total = (total_detalles + cobro).quantize(Decimal("0.01"))
+        descuento = validar_descuento(validated_data.get("descuento"), total_detalles)
+        venta.total = (total_detalles + cobro - descuento).quantize(Decimal("0.01"))
         venta.save(update_fields=["total"])
         if pagos_data:
             total_pagos = sum(
@@ -333,6 +359,13 @@ class SyncVentaItemSerializer(serializers.Serializer):
         decimal_places=2,
         required=False,
         default=Decimal("0.00"),
+    )
+    descuento = serializers.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        required=False,
+        default=Decimal("0.00"),
+        min_value=Decimal("0"),
     )
     notas = serializers.CharField(required=False, allow_blank=True, default="")
     detalles = DetalleVentaSerializer(many=True)

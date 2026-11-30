@@ -97,6 +97,8 @@ pago_mixto: {
 tipo_entrega: "retiro",
  
   cobro_delivery: 0,
+  /** Descuento en pesos (monto exacto) sobre los productos de la venta. */
+  descuento: 0,
   /** Tarifas que define el administrador. */
   zonas: [],
   zonasError: "",
@@ -316,11 +318,21 @@ function toast(msg, isError = false) {
   }, 3200);
 }
 
+/** Valor de los productos del carrito, sin delivery ni descuento. */
+function cartSubtotal() {
+  return state.cart.reduce((a, l) => a + Number(l.precio) * Number(l.cantidad), 0);
+}
+
+/** Descuento vigente en pesos (0 si no hay o si no es válido). */
+function cartDescuento() {
+  const d = Math.round(Number(state.descuento) || 0);
+  return d > 0 ? d : 0;
+}
+
 function cartTotal() {
-  const sub = state.cart.reduce((a, l) => a + Number(l.precio) * Number(l.cantidad), 0);
   const delivery =
     state.tipo_entrega === "delivery" ? Number(state.cobro_delivery) || 0 : 0;
-  return sub + delivery;
+  return Math.max(0, cartSubtotal() + delivery - cartDescuento());
 }
 
 function idSalsaExtra() {
@@ -799,6 +811,30 @@ function renderCartCheckoutFields() {
         <label for="nota_pedido">Nota del pedido</label>
         <textarea id="nota_pedido" rows="2" placeholder="Ej. sin cubiertos, tocar timbre, alergia…">${escapeHtml(state.nota_pedido)}</textarea>
       </div>
+      <div class="field">
+        <label for="descuento">Descuento ($)</label>
+        <input
+          id="descuento"
+          type="number"
+          min="0"
+          step="1"
+          inputmode="numeric"
+          placeholder="0"
+          value="${cartDescuento() || ""}"
+        />
+      </div>
+      ${
+        cartDescuento() > 0
+          ? `
+        <div class="cart-total" style="font-weight:600"><span>Subtotal</span><span>${money(cartSubtotal() + (state.tipo_entrega === "delivery" ? Number(state.cobro_delivery) || 0 : 0))}</span></div>
+        <div class="cart-total" style="font-weight:600"><span>Descuento</span><span>− ${money(cartDescuento())}</span></div>`
+          : ""
+      }
+      ${
+        cartDescuento() > 0 && cartDescuento() >= cartSubtotal()
+          ? `<p class="cart-error" role="alert">El descuento debe ser menor que el total de los productos (${money(cartSubtotal())}).</p>`
+          : ""
+      }
       <div class="cart-total"><span>Total</span><span class="price-tag">${money(cartTotal())}</span></div>${
         !state.cart.length
           ? `<p class="cart-error" role="alert">Agrega al menos un producto para enviar el pedido.</p>`
@@ -1798,6 +1834,11 @@ function renderVentaDetalleModal() {
           ${
             Number(v.cobro_delivery) > 0
               ? `<p class="sub">Delivery: ${money(v.cobro_delivery)}</p>`
+              : ""
+          }
+          ${
+            Number(v.descuento) > 0
+              ? `<p class="sub">Descuento: − ${money(v.descuento)}</p>`
               : ""
           }
           <p class="cart-total" style="margin-top:12px"><span>Total</span><span class="price-tag">${money(v.total)}</span></p>
@@ -4510,6 +4551,11 @@ function bindShell() {
     });
   });
 
+ document.getElementById("descuento")?.addEventListener("change", (e) => {
+  const valor = Math.round(Number(e.target.value) || 0);
+  state.descuento = valor > 0 ? valor : 0;
+  render();
+});
  document.getElementById("metodo_pago")?.addEventListener("change", (e) => {
   state.metodo_pago = e.target.value;
 
@@ -5402,6 +5448,19 @@ async function cobrar() {
 
   
 
+  // El campo de descuento se guarda al salir de la casilla; se relee por si
+  // la cajera presionó Cobrar sin salir de ella.
+  const inputDescuento = document.getElementById("descuento");
+  if (inputDescuento) {
+    const valor = Math.round(Number(inputDescuento.value) || 0);
+    state.descuento = valor > 0 ? valor : 0;
+  }
+  if (cartDescuento() > 0 && cartDescuento() >= cartSubtotal()) {
+    toast(`El descuento debe ser menor que el total de los productos (${money(cartSubtotal())})`, true);
+    render();
+    return;
+  }
+
   const notaParts = [];
   if (state.tipo_entrega === "delivery") {
     const zona = zonaSeleccionada();
@@ -5481,6 +5540,7 @@ if (state.metodo_pago === "mixto") {
     tipo_entrega: state.tipo_entrega,
     cliente_nombre: state.cliente_nombre || document.getElementById('cliente_nombre')?.value || "",
     cobro_delivery: state.tipo_entrega === "delivery" ? String(state.cobro_delivery || 0) : "0",
+    descuento: String(cartDescuento()),
     zona_delivery: state.tipo_entrega === "delivery" ? zonaSeleccionada()?.id ?? null : null,
     detalles: state.cart.flatMap((l) => {
       let notas = "";
@@ -5604,6 +5664,8 @@ if (state.metodo_pago === "mixto") {
           pagos: payload.pagos,
           tipo_entrega: payload.tipo_entrega,
           cobro_delivery: payload.cobro_delivery,
+          zona_delivery: payload.zona_delivery,
+          descuento: payload.descuento,
           notas: payload.notas,
           detalles: payload.detalles.map((d) => ({
             producto: d.producto,
@@ -5635,6 +5697,7 @@ if (state.metodo_pago === "mixto") {
     state.cartOpen = false;
     state.nota_pedido = "";
     state.direccion_delivery = "";
+    state.descuento = 0;
     
     const datosVenta = {
       ...payload,
