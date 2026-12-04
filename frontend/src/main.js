@@ -69,11 +69,13 @@ import {
   productoGohan,
 } from "./gohan.js";
 import {
+  cerrarVentana,
   cerrarVentanasImpresion,
   imprimirComandaCocina,
   imprimirTicketCliente,
   imprimirTicketYCocina,
   normalizarVentaParaTicket,
+  prepararVentanaComanda,
   prepararVentanasImpresion,
 } from "./ticket.js";
 
@@ -3159,6 +3161,9 @@ function emptyHorarioForm() {
     texto_horario: "Lunes a sábado: 12:00–15:45 y 18:00–22:45",
     mensaje_cerrado:
       "Ahora no recibimos pedidos online. Horario: lunes a sábado de 12:00 a 15:45 y de 18:00 a 22:45.",
+    tiempo_estimado_delivery:
+      "Tiempo aproximado de entrega: 30 a 40 min (puede variar en horario punta).",
+    tiempo_estimado_retiro: "Tiempo aproximado de retiro: 15 a 25 min.",
   };
 }
 
@@ -3283,6 +3288,30 @@ function renderHorario() {
           <textarea name="mensaje_cerrado" rows="3" required ${dis}>${escapeHtml(
             f.mensaje_cerrado
           )}</textarea>
+        </label>
+        <label class="field">
+          <span>Tiempo estimado — Delivery</span>
+          <input
+            type="text"
+            name="tiempo_estimado_delivery"
+            maxlength="200"
+            placeholder="Ej. Tiempo aproximado de entrega: 30 a 40 min"
+            value="${escapeHtml(f.tiempo_estimado_delivery ?? "")}"
+            required
+            ${dis}
+          />
+        </label>
+        <label class="field">
+          <span>Tiempo estimado — Retiro en tienda</span>
+          <input
+            type="text"
+            name="tiempo_estimado_retiro"
+            maxlength="200"
+            placeholder="Ej. Tiempo aproximado de retiro: 15 a 25 min"
+            value="${escapeHtml(f.tiempo_estimado_retiro ?? "")}"
+            required
+            ${dis}
+          />
         </label>
         <div class="row-actions">
           <button class="btn btn-primary" type="submit" id="btn-guardar-horario" ${
@@ -4891,12 +4920,24 @@ function bindShell() {
         if (decision !== "aceptar") return;
       }
       btn.disabled = true;
+      // Abrir ventana antes del await para evitar bloqueo de popups; se cierra si falla el envío o cae internet.
+      const winComanda = prepararVentanaComanda();
       try {
-        await api.aceptarPedido(id);
-        toast(`Pedido #${id} aceptado`);
+        const aceptado = await api.aceptarPedido(id);
+        const okPrint = imprimirComandaCocina(
+          pedidoAVentaNorm(aceptado || pedido),
+          winComanda
+        );
+        if (!okPrint) {
+          cerrarVentana(winComanda);
+          toast(`Pedido #${id} aceptado · permite ventanas emergentes o usa «Comanda» para imprimir`);
+        } else {
+          toast(`Pedido #${id} aceptado · comanda enviada a impresión`);
+        }
         await refreshPedidos({ silent: true });
         render();
       } catch (e) {
+        cerrarVentana(winComanda);
         btn.disabled = false;
         toast(e.message, true);
       }
@@ -5891,6 +5932,8 @@ document.getElementById("metodo_pago")?.addEventListener("change", (e) => {
       turno2_fin: form.elements.turno2_fin.value || "22:45",
       texto_horario: form.elements.texto_horario.value.trim(),
       mensaje_cerrado: form.elements.mensaje_cerrado.value.trim(),
+      tiempo_estimado_delivery: form.elements.tiempo_estimado_delivery.value.trim(),
+      tiempo_estimado_retiro: form.elements.tiempo_estimado_retiro.value.trim(),
     };
     state.horarioSaving = true;
     state.horarioError = "";

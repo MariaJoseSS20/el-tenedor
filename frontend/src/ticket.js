@@ -282,13 +282,18 @@ export function prepararVentanasImpresion() {
 }
 
 export function cerrarVentanasImpresion(ventanas) {
+  cerrarVentana(ventanas?.ticket);
+  cerrarVentana(ventanas?.cocina);
+}
+
+/** Abre una sola ventana para imprimir la comanda sin bloqueo de popups. */
+export function prepararVentanaComanda() {
+  return window.open("", "_blank", "width=400,height=640");
+}
+
+export function cerrarVentana(win) {
   try {
-    ventanas?.ticket?.close?.();
-  } catch {
-    /* ignore */
-  }
-  try {
-    ventanas?.cocina?.close?.();
+    win?.close?.();
   } catch {
     /* ignore */
   }

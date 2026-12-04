@@ -1467,6 +1467,43 @@ class HorarioPedidosTests(BaseAPITest):
         self.assertEqual(r.status_code, status.HTTP_200_OK)
         self.assertIn("abierto", r.data)
         self.assertIn("horario", r.data)
+        self.assertIn("tiempo_estimado_delivery", r.data)
+        self.assertIn("tiempo_estimado_retiro", r.data)
+        self.assertNotEqual(
+            r.data["tiempo_estimado_delivery"], r.data["tiempo_estimado_retiro"]
+        )
+
+    def test_admin_edita_tiempos_estimados_delivery_y_retiro(self):
+        self.auth(self.admin)
+        r = self.client.patch(
+            "/api/horario-pedidos/config/",
+            {
+                "tiempo_estimado_delivery": "Delivery hoy: 45 a 60 min.",
+                "tiempo_estimado_retiro": "Retiro en local: 20 min.",
+            },
+            format="json",
+        )
+        self.assertEqual(r.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            r.data["tiempo_estimado_delivery"], "Delivery hoy: 45 a 60 min."
+        )
+        self.assertEqual(
+            r.data["tiempo_estimado_retiro"], "Retiro en local: 20 min."
+        )
+        estado = self.client.get("/api/horario-pedidos/")
+        self.assertEqual(
+            estado.data["tiempo_estimado_delivery"], "Delivery hoy: 45 a 60 min."
+        )
+        self.assertEqual(
+            estado.data["tiempo_estimado_retiro"], "Retiro en local: 20 min."
+        )
+        # No permite dejar el tiempo estimado vacío (son obligatorios)
+        vacio = self.client.patch(
+            "/api/horario-pedidos/config/",
+            {"tiempo_estimado_retiro": ""},
+            format="json",
+        )
+        self.assertEqual(vacio.status_code, status.HTTP_400_BAD_REQUEST)
 
     def test_crear_pedido_fuera_de_horario_rechazado(self):
         with patch("pos.views.pedidos_web_abiertos", return_value=False):

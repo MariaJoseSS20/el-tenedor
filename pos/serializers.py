@@ -966,6 +966,8 @@ class HorarioPedidosWebSerializer(serializers.ModelSerializer):
             "turno2_fin",
             "texto_horario",
             "mensaje_cerrado",
+            "tiempo_estimado_delivery",
+            "tiempo_estimado_retiro",
             "actualizado_en",
         )
         read_only_fields = ("actualizado_en",)

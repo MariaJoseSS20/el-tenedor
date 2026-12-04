@@ -121,8 +121,15 @@ const state = {
   toast: null,
   resultado: null,
   firstPaint: true,
-  /** { abierto, mensaje, horario } desde /api/horario-pedidos/ */
-  horario: { abierto: true, mensaje: "", horario: "" },
+  /** { abierto, mensaje, horario, tiempo_estimado_delivery, tiempo_estimado_retiro } desde /api/horario-pedidos/ */
+  horario: {
+    abierto: true,
+    mensaje: "",
+    horario: "",
+    tiempo_estimado_delivery:
+      "Tiempo aproximado de entrega: 30 a 40 min (puede variar en horario punta).",
+    tiempo_estimado_retiro: "Tiempo aproximado de retiro: 15 a 25 min.",
+  },
 };
 
 function pedidosAbiertos() {
@@ -431,6 +438,10 @@ async function pagar(metodo) {
       abierto: Boolean(horario?.abierto),
       mensaje: horario?.mensaje || "",
       horario: horario?.horario || "",
+      tiempo_estimado_delivery:
+        horario?.tiempo_estimado_delivery ?? state.horario.tiempo_estimado_delivery,
+      tiempo_estimado_retiro:
+        horario?.tiempo_estimado_retiro ?? state.horario.tiempo_estimado_retiro,
     };
   } catch {
     /* si falla el check, el servidor igual puede rechazar */
@@ -940,6 +951,10 @@ function fieldClass(name) {
 
 function renderCheckout() {
   const err = state.fieldErrors;
+  const tiempoEstimado =
+    state.tipo_entrega === "delivery"
+      ? (state.horario?.tiempo_estimado_delivery || "").trim()
+      : (state.horario?.tiempo_estimado_retiro || "").trim();
   return `
     <div class="pedir-checkout">
       <h3>Datos para el pedido</h3>
@@ -951,6 +966,11 @@ function renderCheckout() {
           Delivery
         </button>
       </div>
+      ${
+        tiempoEstimado
+          ? `<p class="pedir-eta" style="margin:8px 0 12px;font-size:.82rem;color:#1f2937;background:#f3f4f6;padding:7px 10px;border-radius:8px;">${escapeHtml(tiempoEstimado)}</p>`
+          : ""
+      }
       <div class="${fieldClass("nombre")}">
         <label for="nombre">Nombre</label>
         <input id="nombre" value="${escapeHtml(state.nombre)}" autocomplete="name" placeholder="Tu nombre" />
@@ -981,7 +1001,6 @@ function renderCheckout() {
                   : `<small>No hay zonas de delivery activas.</small>`
               }
               ${err.zona ? `<small>${escapeHtml(err.zona)}</small>` : ""}
-              <p class="pedir-eta" style="margin:8px 0 0;font-size:.82rem;color:#1f2937;background:#f3f4f6;padding:7px 10px;border-radius:8px;">Tiempo aproximado de entrega: <strong>30 a 40 min</strong> (puede variar en horario punta).</p>
             </div>
             <div class="${fieldClass("direccion")}">
               <label for="direccion">Dirección</label>
@@ -2200,6 +2219,10 @@ async function loadCarta() {
       abierto: horario?.abierto !== false,
       mensaje: horario?.mensaje || "",
       horario: horario?.horario || "",
+      tiempo_estimado_delivery:
+        horario?.tiempo_estimado_delivery ?? state.horario.tiempo_estimado_delivery,
+      tiempo_estimado_retiro:
+        horario?.tiempo_estimado_retiro ?? state.horario.tiempo_estimado_retiro,
     };
     state.loading = false;
     if (!CATEGORIAS.some(([id]) => state.productos.some((p) => p.categoria === id))) {

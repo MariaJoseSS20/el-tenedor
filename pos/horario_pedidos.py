@@ -22,6 +22,10 @@ MENSAJE_CERRADO = (
     "Ahora no recibimos pedidos online. "
     "Horario: lunes a sábado de 12:00 a 15:45 y de 18:00 a 22:45."
 )
+DEFAULT_TIEMPO_DELIVERY = (
+    "Tiempo aproximado de entrega: 30 a 40 min (puede variar en horario punta)."
+)
+DEFAULT_TIEMPO_RETIRO = "Tiempo aproximado de retiro: 15 a 25 min."
 
 
 def _minutos_del_dia(momento) -> int:
@@ -45,6 +49,8 @@ def _reglas_desde_config(cfg):
             "ventanas": DEFAULT_VENTANAS,
             "texto_horario": DEFAULT_HORARIO_TEXTO,
             "mensaje_cerrado": MENSAJE_CERRADO,
+            "tiempo_estimado_delivery": DEFAULT_TIEMPO_DELIVERY,
+            "tiempo_estimado_retiro": DEFAULT_TIEMPO_RETIRO,
         }
     return {
         "habilitado": bool(cfg.habilitado),
@@ -52,6 +58,8 @@ def _reglas_desde_config(cfg):
         "ventanas": cfg.ventanas_minutos(),
         "texto_horario": cfg.texto_horario or DEFAULT_HORARIO_TEXTO,
         "mensaje_cerrado": cfg.mensaje_cerrado or MENSAJE_CERRADO,
+        "tiempo_estimado_delivery": (cfg.tiempo_estimado_delivery or "").strip() or DEFAULT_TIEMPO_DELIVERY,
+        "tiempo_estimado_retiro": (cfg.tiempo_estimado_retiro or "").strip() or DEFAULT_TIEMPO_RETIRO,
     }
 
 
@@ -72,6 +80,8 @@ def estado_pedidos_web(momento=None) -> dict:
         "abierto": abierto,
         "mensaje": "" if abierto else reglas["mensaje_cerrado"],
         "horario": reglas["texto_horario"],
+        "tiempo_estimado_delivery": reglas["tiempo_estimado_delivery"],
+        "tiempo_estimado_retiro": reglas["tiempo_estimado_retiro"],
         "zona": str(timezone.get_current_timezone()),
         "habilitado": reglas["habilitado"],
     }
@@ -100,4 +110,6 @@ def defaults_modelo():
         "turno2_fin": time(22, 45),
         "texto_horario": DEFAULT_HORARIO_TEXTO,
         "mensaje_cerrado": MENSAJE_CERRADO,
+        "tiempo_estimado_delivery": DEFAULT_TIEMPO_DELIVERY,
+        "tiempo_estimado_retiro": DEFAULT_TIEMPO_RETIRO,
     }

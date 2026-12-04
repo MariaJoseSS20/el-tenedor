@@ -432,6 +432,16 @@ class HorarioPedidosWeb(models.Model):
         ),
         help_text="Mensaje cuando está cerrado o deshabilitado.",
     )
+    tiempo_estimado_delivery = models.CharField(
+        max_length=200,
+        default="Tiempo aproximado de entrega: 30 a 40 min (puede variar en horario punta).",
+        help_text="Mensaje manual de tiempo estimado para pedidos con delivery.",
+    )
+    tiempo_estimado_retiro = models.CharField(
+        max_length=200,
+        default="Tiempo aproximado de retiro: 15 a 25 min.",
+        help_text="Mensaje manual de tiempo estimado para pedidos con retiro en tienda.",
+    )
     actualizado_en = models.DateTimeField(auto_now=True)
 
     class Meta:

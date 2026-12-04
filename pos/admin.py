@@ -130,7 +130,17 @@ class HorarioPedidosWebAdmin(admin.ModelAdmin):
         ),
         ("Turno 1", {"fields": ("turno1_activo", "turno1_inicio", "turno1_fin")}),
         ("Turno 2", {"fields": ("turno2_activo", "turno2_inicio", "turno2_fin")}),
-        ("Textos", {"fields": ("texto_horario", "mensaje_cerrado")}),
+        (
+            "Textos",
+            {
+                "fields": (
+                    "texto_horario",
+                    "mensaje_cerrado",
+                    "tiempo_estimado_delivery",
+                    "tiempo_estimado_retiro",
+                )
+            },
+        ),
         ("Meta", {"fields": ("actualizado_en",)}),
     )
     readonly_fields = ("actualizado_en",)
