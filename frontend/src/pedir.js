@@ -1,3 +1,5 @@
+import { abrirComposicionPromocion } from "./promociones-composicion.js";
+import { notaIngredientesOmitidos, renderIngredientesOpcionales, vincularIngredientesOpcionales } from "./dom.js";
 import "./style.css";
 import { escapeHtml } from "./dom.js";
 import {
@@ -10,10 +12,11 @@ import {
   toggleOpcionShawarma,
   esShawarma,
   labelShawarmaLinea,
+  seleccionRecetaShawarma,
   parseIngredientesShawarma,
   precioUnitarioShawarma,
 } from "./shawarmas.js";
-import { esTabla } from "./tablas.js";
+import { esTabla, rollsDeTabla } from "./tablas.js";
 import { promocionVigente, promocionesVencidas } from "./promociones.js";
 import {
   ACOMP_QUESO,
@@ -26,6 +29,7 @@ import {
   envolturasDisponibles,
   esProductoOcultoRoll,
   labelRollArmado,
+  seleccionRecetaRoll,
   precioUnitarioRoll,
   rollConfigCompleta,
   salsasSeleccionadasRoll,
@@ -43,6 +47,7 @@ import {
   esProductoOcultoGohan,
   gohanConfigCompleta,
   labelGohanArmado,
+  seleccionRecetaGohan,
   precioUnitarioGohan,
   productoFuray,
   productoGohan,
@@ -292,8 +297,35 @@ function leerResultadoUrl() {
   return {
     pago,
     pedido: params.get("pedido") || "",
-    venta: params.get("venta") || "",
+    codigo: params.get("codigo") || "",
   };
+}
+
+const CONTACTO_LOCAL = `<a href="https://wa.me/+56954332805" target="_blank" rel="noopener">+56 9 5433 2805</a>`;
+let seguimientoTimer = null;
+
+/**
+ * Consulta el estado del pedido: el local debe aceptarlo antes de prepararlo.
+ * Sigue preguntando cada 10 s mientras esté esperando confirmación.
+ */
+async function seguirPedido() {
+  clearTimeout(seguimientoTimer);
+  const r = state.resultado;
+  if (!r || !r.pedido || !r.codigo || !["ok", "tienda"].includes(r.pago)) return;
+  try {
+    const estado = await publicGet(
+      `/api/pedidos/${encodeURIComponent(r.pedido)}/estado/?codigo=${encodeURIComponent(r.codigo)}`
+    );
+    if (state.resultado !== r) return;
+    const cambio = JSON.stringify(r.seguimiento) !== JSON.stringify(estado);
+    r.seguimiento = estado;
+    if (cambio) render();
+    if (["por_aceptar", "esperando_pago"].includes(estado.estado)) {
+      seguimientoTimer = setTimeout(seguirPedido, 10000);
+    }
+  } catch {
+    if (state.resultado === r) seguimientoTimer = setTimeout(seguirPedido, 15000);
+  }
 }
 
 function buildDetallesPayload() {
@@ -303,17 +335,18 @@ function buildDetallesPayload() {
     if (l.rollArmado) notas = l.rollArmado;
     if (l.gohanArmado) notas = l.gohanArmado;
     if (l.nota) notas = notas ? `${notas} || ${l.nota}` : l.nota;
-    const rows = [{ producto: l.producto, cantidad: l.cantidad, notas }];
+    const rows = [{ producto: l.producto, cantidad: l.cantidad, notas, seleccion_receta: l.seleccion_receta || {} }];
     rows.push(...detallesAdicionalesShawarma(l));
     const extrasSalsaRoll = Number(l.extrasSalsaRoll) || 0;
     if (extrasSalsaRoll > 0) {
       const salsaId = idSalsaExtra();
       if (salsaId) {
-        rows.push({
+        rows.push(...(l.salsas || []).map((sabor) => ({
           producto: salsaId,
-          cantidad: extrasSalsaRoll * l.cantidad,
-          notas: `Salsas de ${l.nombre}: ${(l.salsas || []).join(", ")}`,
-        });
+          cantidad: l.cantidad,
+          seleccion_receta: { sabor_extra: sabor },
+          notas: `Salsas de ${l.nombre}: ${sabor}`,
+        })));
       }
     }
     for (const t of l.toppingsDetalle || []) {
@@ -472,8 +505,14 @@ async function pagar(metodo) {
       state.paying = false;
       state.cart = [];
       state.cartOpen = false;
-      state.resultado = { pago: "tienda", pedido: String(data.pedido_id || "") };
+      state.resultado = {
+        pago: "tienda", pedido: String(data.pedido_id || ""), codigo: data.codigo || "",
+      };
+      // Queda en la dirección para que, si recarga la página, siga viendo su pedido.
+      const params = new URLSearchParams({ pago: "tienda", pedido: state.resultado.pedido, codigo: state.resultado.codigo });
+      window.history.replaceState({}, "", `${window.location.pathname}?${params}`);
       render();
+      seguirPedido();
       return;
     }
     if (!data?.url || !data?.token) {
@@ -656,6 +695,14 @@ function abrirProducto(p) {
     showToast("La promoción ya no está vigente.", true);
     return;
   }
+  if (p.promo_grupos?.length) {
+    abrirComposicionPromocion(p, state.productos, (linea) => {
+      state.cart.push(linea);
+      state.cartOpen = true;
+      render({ preserveScroll: true });
+    });
+    return;
+  }
   if (p?._virtualRoll || p?.id === "arma-tu-roll") {
     abrirRollModal();
     return;
@@ -763,22 +810,36 @@ function syncShawarmaModalUI() {
 
 function renderResultado() {
   const r = state.resultado;
-  const ok = r.pago === "ok" || r.pago === "tienda";
+  const enviado = r.pago === "ok" || r.pago === "tienda";
   const msgs = {
-    ok: "Tu pago con Webpay fue autorizado. El local ya recibió el pedido.",
-    tienda: "El local ya recibió el pedido. Paga al retirar en tienda.",
+    ok: "Tu pago con Webpay fue autorizado. Esperando que el local confirme tu pedido.",
+    tienda: "Tu pedido llegó al local. Esperando que lo confirme. Pagas al retirar en tienda.",
     anulado: "Anulaste la compra en Webpay. No se cobró nada.",
     rechazado: "El banco rechazó el pago. No se cobró nada.",
     error: "No se pudo confirmar el pago. Si te cobraron, contacta al local con tu comprobante.",
   };
+  const seguimiento = r.seguimiento;
+  const cancelado = seguimiento?.estado === "cancelado";
+  const aceptado = seguimiento?.estado === "aceptado";
+  const ok = enviado && !cancelado;
+  let titulo = enviado ? "Esperando confirmación del local" : "Compra no realizada";
+  let mensaje = escapeHtml(msgs[r.pago] || msgs.error);
+  if (enviado && seguimiento?.titulo) {
+    titulo = seguimiento.titulo;
+    mensaje = escapeHtml(seguimiento.mensaje || "");
+  }
+  if (cancelado) {
+    mensaje += ` Escríbenos o llámanos al ${CONTACTO_LOCAL}.`;
+  }
   return `
     <div class="pedir-app pedir-result-screen">
-      <div class="pedir-result-card ${ok ? "is-ok" : "is-fail"}">
+      <div class="pedir-result-card ${ok ? "is-ok" : "is-fail"}" aria-live="polite">
         <p class="pedir-result-brand">el Tenedor</p>
         <p class="pedir-result-script">General del Canto</p>
-        <h1>${ok ? "¡Pedido confirmado!" : "Compra no realizada"}</h1>
-        <p>${escapeHtml(msgs[r.pago] || msgs.error)}</p>
-        ${ok ? `<p class="pedir-result-num">Pedido <strong>#${escapeHtml(r.pedido)}</strong></p>` : ""}
+        <h1>${escapeHtml(titulo)}</h1>
+        <p>${mensaje}</p>
+        ${enviado && !aceptado && !cancelado ? `<p class="pedir-result-espera">Esta página se actualiza sola.</p>` : ""}
+        ${enviado ? `<p class="pedir-result-num">Pedido <strong>#${escapeHtml(r.pedido)}</strong></p>` : ""}
         <button type="button" class="pedir-btn-primary" id="btn-nuevo-pedido">
           ${ok ? "Hacer otro pedido" : "Volver a la carta"}
         </button>
@@ -1023,10 +1084,18 @@ function renderAddModal() {
           <button type="button" class="pedir-icon-btn" id="btn-cerrar-add" aria-label="Cerrar">×</button>
         </header>
         <div class="pedir-modal-body">
+          ${renderIngredientesOpcionales(m)}
           ${p.descripcion ? `<p class="pedir-modal-desc ${p.categoria === "promociones" ? "promo-descripcion" : ""}">${escapeHtml(p.descripcion)}</p>` : ""}
           ${
             esTabla(p)
-              ? `<p class="pedir-modal-note">Puedes dejar una nota; el local confirma cambios de rolls.</p>
+              ? `<details class="pedir-opt">
+                  <summary>Ver ingredientes de la tabla</summary>
+                  <p class="pedir-modal-desc">Las tablas vienen armadas: sus ingredientes no se pueden quitar ni cambiar.</p>
+                  ${rollsDeTabla(p.nombre).map((roll, rIdx) => `<p>
+                    <strong>Roll ${rIdx + 1} · ${escapeHtml(roll.env)}:</strong>
+                    ${roll.ingredientes.map((ingrediente) => escapeHtml(ingrediente)).join(", ")}
+                  </p>`).join("")}
+                </details>
                 <div class="pedir-opt">
                   <p><strong>Salsas</strong> <span>· ${money(PRECIO_SALSA_EXTRA_ROLL)} c/u</span></p>
                   <div class="pedir-chips">
@@ -1523,6 +1592,7 @@ function render({ preserveScroll = true } = {}) {
 
 function bind() {
   document.getElementById("btn-nuevo-pedido")?.addEventListener("click", () => {
+    clearTimeout(seguimientoTimer);
     state.resultado = null;
     state.cart = [];
     state.paying = false;
@@ -1696,6 +1766,16 @@ function bind() {
     state.addModal.conPalta = Boolean(document.getElementById("add-palta")?.checked);
     syncAddModalUI();
   });
+  vincularIngredientesOpcionales(state.addModal);
+  document.querySelectorAll("[data-omitir-tabla]").forEach((control) => {
+    control.addEventListener("change", () => {
+      if (!state.addModal) return;
+      state.addModal.omitidos = Array.from(
+        document.querySelectorAll("[data-omitir-tabla]:checked"),
+        (item) => item.dataset.omitirTabla,
+      );
+    });
+  });
   document.querySelectorAll("[data-tabla-salsa]").forEach((btn) => {
     btn.addEventListener("click", (e) => {
       e.preventDefault();
@@ -1723,8 +1803,11 @@ function bind() {
       Number(m.producto.precio) +
       (conPalta ? PRECIO_PALTA_EXTRA : 0) +
       salsas.length * PRECIO_SALSA_EXTRA_ROLL;
-    const notaParts = [];
+    const notaParts = notaIngredientesOmitidos(m);
     if (nota.trim()) notaParts.push(nota.trim());
+    document.querySelectorAll("[data-omitir-tabla]:checked").forEach((item) => {
+      notaParts.push(`Roll ${item.dataset.roll} sin ${item.dataset.ingrediente}`);
+    });
     if (salsas.length) notaParts.push(`Salsas: ${salsas.join(", ")}`);
     state.cart.push({
       producto: m.producto.id,
@@ -1735,6 +1818,7 @@ function bind() {
       precioBase: Number(m.producto.precio),
       cantidad: m.cantidad,
       nota: notaParts.join(" · "),
+      seleccion_receta: { omitidos: [...(m.omitidos || []), ...(m.insumosOmitidos || [])] },
       extrasPalta: conPalta ? 1 : 0,
       salsas,
       extrasSalsaRoll: salsas.length,
@@ -1840,6 +1924,7 @@ function bind() {
       }),
       salsas,
       adicionalesShawarma: adicionalesShawarma(cfg),
+      seleccion_receta: seleccionRecetaShawarma(cfg),
       masa: cfg.masa || MASA_DEFAULT,
     });
     state.shawarmaConfig = null;
@@ -1955,6 +2040,7 @@ function bind() {
       }),
       salsas,
       extrasSalsaRoll: salsas.length,
+      seleccion_receta: seleccionRecetaRoll(cfg),
       toppingsDetalle: tops.map((t) => ({
         id: t.productoObj.id,
         nombre: t.producto,
@@ -2059,6 +2145,7 @@ function bind() {
       precioBase: Number(p.precio),
       cantidad: cant,
       gohanArmado: labelGohanArmado(cfg),
+      seleccion_receta: seleccionRecetaGohan(cfg),
       furay: Boolean(cfg.furay),
       extrasFuray: cfg.furay ? 1 : 0,
       furayProductoId: furay?.id || null,
@@ -2172,6 +2259,7 @@ setInterval(() => {
 state.resultado = leerResultadoUrl();
 if (state.resultado) {
   render();
+  seguirPedido();
 } else {
   loadCarta();
 }

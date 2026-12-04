@@ -38,11 +38,13 @@ export async function syncPendingSales() {
       metodo_pago: s.metodo_pago,
       tipo_entrega: s.tipo_entrega,
       cobro_delivery: s.cobro_delivery,
+      descuento: s.descuento || "0",
       notas: s.notas || "",
       detalles: s.detalles.map((d) => ({
         producto: d.producto,
         cantidad: d.cantidad,
         notas: d.notas || "",
+        seleccion_receta: d.seleccion_receta || {},
       })),
     }));
 

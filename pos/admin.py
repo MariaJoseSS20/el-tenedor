@@ -2,9 +2,12 @@ from decimal import Decimal, ROUND_HALF_UP
 
 from django import forms
 from django.contrib import admin
+from django.db.models import Q
 from django.contrib.auth.admin import UserAdmin
 
 from .models import (
+    IngredientePreparacion,
+    MovimientoInventario,
     CajaDiaria,
     CustomUser,
     DetallePedido,
@@ -14,6 +17,7 @@ from .models import (
     HorarioPedidosWeb,
     Inventario,
     Pedido,
+    PorcionArmable,
     Producto,
     TurnoCaja,
     Venta,
@@ -157,7 +161,7 @@ class InventarioAdmin(admin.ModelAdmin):
     readonly_fields = ("ultima_actualizacion",)
 
     def get_queryset(self, request):
-        return super().get_queryset(request).filter(peso_kg__isnull=False)
+        return super().get_queryset(request).filter(Q(es_insumo=True) | Q(peso_kg__isnull=False))
 
     def get_form(self, request, obj=None, **kwargs):
         form = super().get_form(request, obj, **kwargs)
@@ -353,3 +357,38 @@ class TurnoCajaAdmin(admin.ModelAdmin):
     @admin.display(description="Diferencia")
     def diferencia_pesos(self, obj):
         return pesos(obj.diferencia)
+
+
+@admin.register(MovimientoInventario)
+class MovimientoInventarioAdmin(admin.ModelAdmin):
+    """Historial de inventario: solo lectura para conservar la trazabilidad."""
+
+    list_display = ("creado_en", "tipo", "insumo", "peso_kg", "cantidad", "producto_nombre", "venta", "pedido", "usuario")
+    list_filter = ("tipo", "insumo__categoria")
+    search_fields = ("insumo__nombre", "producto_nombre", "nota")
+    date_hierarchy = "creado_en"
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+class IngredientePreparacionInline(admin.TabularInline):
+    model = IngredientePreparacion
+    fk_name = "preparacion"
+    extra = 0
+
+
+# La receta de una preparación propia (ej. Apanado Furay) se ve dentro del insumo.
+InventarioAdmin.inlines = [IngredientePreparacionInline]
+
+
+@admin.register(PorcionArmable)
+class PorcionArmableAdmin(admin.ModelAdmin):
+    list_display = ("componente", "insumo", "peso_kg")
+    search_fields = ("componente", "insumo__nombre")

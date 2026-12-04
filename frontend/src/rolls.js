@@ -52,14 +52,32 @@ export const TOPPINGS_ROLL = [
   { key: "sriracha", label: "Sriracha mayo", producto: "Topping sriracha mayo" },
 ];
 
+/** Salsas extra de la carta ($800 c/u). Teriyaki y acevichada son toppings. */
 export const SALSAS_ROLL = [
   "Unagui",
   "Soya",
   "Ajo",
   "Picante",
-  "Teriyaki",
-  "Acevichada",
 ];
+
+/** Salsas por unidad en Inventario: las salsas extra + las de los toppings (1 unidad por topping). */
+export const SABORES_SALSA_INVENTARIO = [...SALSAS_ROLL, "Teriyaki", "Acevichada", "Sriracha mayo"];
+
+export function opcionesRecetaRoll() {
+  return [
+    ...RELLENOS_ROLL.map((nombre) => [`roll:relleno:${nombre}`, `Relleno · ${nombre}`]),
+    ...[ACOMP_QUESO, ...VEGETALES_ROLL].map((nombre) => [
+      `roll:acompanamiento:${nombre}`, `Acompañamiento · ${nombre}`,
+    ]),
+  ];
+}
+
+export function seleccionRecetaRoll(config) {
+  return { elegidos: [
+    `roll:relleno:${config.relleno}`,
+    `roll:acompanamiento:${config.acompanamientoTipo === "queso" ? ACOMP_QUESO : config.vegetal}`,
+  ] };
+}
 
 const PREFIJO_ENV = "Arma tu Roll · ";
 

@@ -52,6 +52,7 @@ export function normalizarVentaParaTicket(ventaOPayload, opts = {}) {
       })),
       tipo_entrega: ventaOPayload.tipo_entrega || "",
       cobro_delivery: Number(ventaOPayload.cobro_delivery) || 0,
+      descuento: Number(ventaOPayload.descuento) || 0,
       total: Number(ventaOPayload.total) || 0,
       estado: ventaOPayload.estado || "completada",
       notas: ventaOPayload.notas || "",
@@ -84,6 +85,7 @@ export function normalizarVentaParaTicket(ventaOPayload, opts = {}) {
     })),
     tipo_entrega: payload.tipo_entrega || "",
     cobro_delivery: Number(payload.cobro_delivery) || 0,
+    descuento: Number(payload.descuento) || 0,
     total: Number(payload.total_local) || 0,
     estado: "completada",
     notas: payload.notas || "",
@@ -141,6 +143,11 @@ export function imprimirTicketCliente(ventaNorm, win = null) {
       ? `<div class="line"><span>Delivery</span><span>${esc(money(ventaNorm.cobro_delivery))}</span></div>`
       : "";
 
+  const descuento =
+    Number(ventaNorm.descuento) > 0
+      ? `<div class="line"><span>Descuento</span><span>− ${esc(money(ventaNorm.descuento))}</span></div>`
+      : "";
+
   const nombresPago = {
     efectivo: "Efectivo",
     debito: "Débito",
@@ -195,6 +202,7 @@ export function imprimirTicketCliente(ventaNorm, win = null) {
 
     ${lineas || "<p>Sin ítems</p>"}
     ${delivery}
+    ${descuento}
 
     <hr />
     <div class="line">

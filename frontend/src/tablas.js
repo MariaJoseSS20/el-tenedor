@@ -46,6 +46,7 @@ export const TABLAS_ROLLS = {
     { env: "ENV PANKO", ingredientes: ["Pollo", "Queso", "Palta"] },
     { env: "ENV PANKO", ingredientes: ["Camarón", "Queso", "Palta"] },
     { env: "ENV PANKO", ingredientes: ["Carne", "Queso", "Palta"] },
+    { env: "ENV PANKO", ingredientes: ["Salmón", "Queso", "Palta"] },
     { env: "ENV SALMÓN", ingredientes: ["Camarón", "Queso", "Cebollín"] },
     { env: "ENV QUESO", ingredientes: ["Kanikama", "Ciboulette"] },
     { env: "ENV PALTA", ingredientes: ["Salmón", "Queso", "Cebollín"] },
@@ -53,13 +54,16 @@ export const TABLAS_ROLLS = {
     { env: "HOSOMAKI", ingredientes: ["Salmón"] },
     { env: "ENV JAMÓN SERRANO", ingredientes: ["Carne", "Queso", "Pimentón"] },
     { env: "FUTOMAKI", ingredientes: ["Palmito", "Queso", "Palta"] },
-    { env: "HOSOMAKI", ingredientes: ["Salmón"] },
     { env: "ENV MERKÉN", ingredientes: ["Pollo", "Queso", "Cebollín"] },
   ],
 };
 
 export function rollsDeTabla(nombreProducto) {
   return TABLAS_ROLLS[nombreProducto] || null;
+}
+
+export function claveIngredienteTabla(roll, ingrediente) {
+  return `tabla:${roll}:${ingrediente}`;
 }
 
 export function esTabla(producto) {

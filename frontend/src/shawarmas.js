@@ -77,6 +77,26 @@ export function parseIngredientesShawarma(producto) {
   return { fijos, eligeProteina, proteinaOpciones: PROTEINA_OPCIONES };
 }
 
+export function componentesRecetaShawarma(producto) {
+  const { fijos, eligeProteina, proteinaOpciones } = parseIngredientesShawarma(producto);
+  return [
+    ...[...new Set(fijos)].map((nombre) => [`shawarma:ingrediente:${nombre}`, nombre]),
+    ...(eligeProteina ? proteinaOpciones.map((nombre) => [`shawarma:proteina:${nombre}`, nombre]) : []),
+    ...MASAS_SHAWARMA.map(({ id, label }) => [`shawarma:masa:${id}`, label]),
+  ];
+}
+
+export function seleccionRecetaShawarma(cfg) {
+  return {
+    ...(cfg.salsas[0] ? { salsa_incluida: cfg.salsas[0].id } : {}),
+    omitidos: cfg.ings.filter((ing) => !ing.incluido).map((ing) => `shawarma:ingrediente:${ing.nombre}`),
+    elegidos: [
+      `shawarma:masa:${cfg.masa || MASA_DEFAULT}`,
+      ...(cfg.proteina ? [`shawarma:proteina:${cfg.proteina}`] : []),
+    ],
+  };
+}
+
 export function precioUnitarioShawarma(config) {
   return adicionalesShawarma(config).reduce(
     (total, opcion) => total + Number(opcion.precio),
