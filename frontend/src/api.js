@@ -171,12 +171,19 @@ export const api = {
   productos: () => fetchAllPages("/api/productos/"),
   crearProducto: (body) =>
     request("/api/productos/", { method: "POST", body: JSON.stringify(body) }),
+  eliminarProducto: (id) => request(`/api/productos/${id}/`, { method: "DELETE" }),
   actualizarProducto: (id, body) =>
     request(`/api/productos/${id}/`, {
       method: "PATCH",
       body: JSON.stringify(body),
     }),
-  inventario: () => request("/api/inventario/").then(asList),
+  receta: (id) => request(`/api/productos/${id}/receta/`),
+  guardarReceta: (id, ingredientes) => request(`/api/productos/${id}/receta/`, {
+    method: "PUT",
+    body: JSON.stringify(ingredientes),
+  }),
+  // Trae todas las páginas: con más de 50 insumos, los últimos no aparecían en pantalla ni en las recetas.
+  inventario: () => fetchAllPages("/api/inventario/"),
   agregarInventario: (body) =>
     request("/api/inventario/", {
       method: "POST",
@@ -192,19 +199,56 @@ export const api = {
   ventas: () => request("/api/ventas/").then(asList),
   crearVenta: (body) =>
     request("/api/ventas/", { method: "POST", body: JSON.stringify(body) }),
-  anularVenta: (id) =>
+  /** destino: "merma" (se preparó) o "devolucion" (no se preparó: vuelve al inventario). */
+  anularVenta: (id, destino = "") =>
     request(`/api/ventas/${id}/`, {
       method: "PATCH",
-      body: JSON.stringify({ estado: "anulada" }),
+      body: JSON.stringify({ estado: "anulada", ...(destino ? { destino } : {}) }),
     }),
   syncVentas: (lote) =>
     request("/api/sync-ventas/", {
       method: "POST",
       body: JSON.stringify(lote),
     }),
-  pedidos: () => request("/api/pedidos/").then(asList),
+  pedidos: () => fetchAllPages("/api/pedidos/"),
   recibirPedido: (id) =>
     request(`/api/pedidos/${id}/recibir/`, { method: "POST", body: "{}" }),
+  /** Solo Administrador: acepta el pedido web y descuenta inventario (puede quedar negativo). */
+  aceptarPedido: (id) =>
+    request(`/api/pedidos/${id}/aceptar/`, { method: "POST", body: "{}" }),
+  /** Solo Administrador. motivo: "sin_stock" | "otro"; destino si ya estaba aceptado. */
+  cancelarPedido: (id, { motivo = "sin_stock", destino = "" } = {}) =>
+    request(`/api/pedidos/${id}/cancelar/`, {
+      method: "POST",
+      body: JSON.stringify({ motivo, ...(destino ? { destino } : {}) }),
+    }),
+  mermas: ({ desde = "", hasta = "" } = {}) => {
+    const q = new URLSearchParams();
+    if (desde) q.set("desde", desde);
+    if (hasta) q.set("hasta", hasta);
+    const qs = q.toString();
+    return request(`/api/inventario/mermas/${qs ? `?${qs}` : ""}`).then(asList);
+  },
+  preparacion: (id) => request(`/api/inventario/${id}/preparacion/`),
+  /** Registrar compra: se suma a lo que había. body: {peso_kg} o {cantidad}, nota. */
+  compraInventario: (id, body) =>
+    request(`/api/inventario/${id}/compra/`, { method: "POST", body: JSON.stringify(body) }),
+  /** Registrar merma manual: resta lo perdido. body: {peso_kg|cantidad, motivo: "vencido"|"otro", nota}. */
+  mermaInventario: (id, body) =>
+    request(`/api/inventario/${id}/merma/`, { method: "POST", body: JSON.stringify(body) }),
+  alertasInventario: () => request("/api/inventario/alertas/"),
+  /** Porciones del Arma tu Roll / Gohan y toppings (sin receta por producto). */
+  porciones: () => request("/api/inventario/porciones/"),
+  guardarPorcion: (componente, ingredientes) =>
+    request("/api/inventario/porciones/", {
+      method: "PUT",
+      body: JSON.stringify({ componente, ingredientes }),
+    }),
+  guardarPreparacion: (id, componentes) =>
+    request(`/api/inventario/${id}/preparacion/`, {
+      method: "PUT",
+      body: JSON.stringify(componentes),
+    }),
   cajaPreview: (fecha) => {
     const q = fecha ? `?fecha=${fecha}` : "";
     return request(`/api/caja-diaria/preview/${q}`);

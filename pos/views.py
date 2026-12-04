@@ -6,7 +6,7 @@ Incluye ViewSets REST y el endpoint crítico de sincronización offline
 
 POST /api/sync-ventas/ con transaction.atomic por venta e idempotencia por client_uuid.
 
-Sin descuento de stock: el inventario se gestiona aparte.
+Las ventas y los pedidos web aceptados descuentan inventario (services_inventario).
 
 Las ventas no se borran: solo se anulan (auditoría de caja).
 
@@ -18,7 +18,7 @@ from django.conf import settings
 
 from django.db import IntegrityError, transaction
 
-from django.db.models import Count, F, Sum
+from django.db.models import Count, F, Q, Sum
 
 from django.shortcuts import redirect
 
@@ -45,6 +45,7 @@ from .models import (
     Gasto,
     HorarioPedidosWeb,
     Inventario,
+    MovimientoInventario,
     Pedido,
     Producto,
     TurnoCaja,
@@ -81,7 +82,9 @@ from .serializers import (
     EgresoSerializer,
     GastoSerializer,
     HorarioPedidosWebSerializer,
+    IngredientePreparacionSerializer,
     InventarioSerializer,
+    MovimientoInventarioSerializer,
 
     PedidoCreateSerializer,
 
@@ -104,7 +107,21 @@ from .serializers import (
 
 )
 from .horario_pedidos import estado_pedidos_web, pedidos_web_abiertos
+from .armables import TOPPINGS_PORCION, TOPPINGS_SALSA, NOMBRE_FURAY, catalogo_porciones, es_armable
+from .models import IngredientePreparacion, IngredienteReceta, PorcionArmable
+from .serializers import IngredienteRecetaSerializer, PorcionArmableSerializer, necesita_receta
+from .services_inventario import (
+    descontar_inventario,
+    estado_stock,
+    registrar_ajuste,
+    registrar_compra,
+    registrar_merma_manual,
+    resolver_anulacion,
+    seleccion_para_venta,
+)
 from .services_pedidos import (
+    aceptar_pedido,
+    cancelar_pedido,
     crear_venta_desde_pedido,
 
     confirmar_pago_autorizado,
@@ -450,7 +467,7 @@ class ProductoViewSet(viewsets.ModelViewSet):
 
     """
 
-    queryset = Producto.objects.all()
+    queryset = Producto.objects.filter(eliminado=False).prefetch_related("ingredientes_receta__insumo")
 
     serializer_class = ProductoSerializer
 
@@ -469,6 +486,81 @@ class ProductoViewSet(viewsets.ModelViewSet):
             qs = qs.filter(estado=Producto.Estado.ACTIVO)
 
         return qs
+
+    def perform_destroy(self, instance):
+        # Conservar los identificadores utilizados en pedidos, ventas e inventario.
+        promociones = Producto.objects.filter(categoria="promociones", estado="activo")
+        if any(instance.pk in grupo["productos"] for promo in promociones
+               for grupo in promo.promo_grupos):
+            raise serializers.ValidationError({
+                "detail": "Quita el producto de las promociones activas antes de eliminarlo."
+            })
+        instance.estado = Producto.Estado.INACTIVO
+        instance.eliminado = True
+        instance.save(update_fields=["estado", "eliminado", "actualizado_en"])
+
+    @action(detail=True, methods=["get", "put"], permission_classes=[PuedeAjustarInventario])
+    @transaction.atomic
+    def receta(self, request, pk=None):
+        producto = self.get_object()
+        if producto.promo_grupos or producto.categoria in {Producto.Categoria.BEBESTIBLES, Producto.Categoria.SALSA_SHAWARMA, Producto.Categoria.EXTRA_SHAWARMA} or (
+            producto.nombre.strip().casefold() in {"salsa extra", "palta extra"}
+        ):
+            raise serializers.ValidationError({"detail": "Este producto se controla directamente desde Inventario."})
+        nombre = producto.nombre.strip().casefold()
+        if es_armable(producto) or nombre in TOPPINGS_PORCION or nombre == NOMBRE_FURAY.casefold():
+            raise serializers.ValidationError({
+                "detail": "Este producto no lleva receta: se configura en Inventario → Porciones Arma tu Roll / Gohan.",
+            })
+        if nombre in TOPPINGS_SALSA:
+            raise serializers.ValidationError({
+                "detail": "Este topping descuenta 1 unidad de su salsa en Inventario.",
+            })
+        if producto.categoria == Producto.Categoria.PAPAS and nombre == "papas fritas normales":
+            raise serializers.ValidationError({
+                "detail": "Las papas normales solo descuentan su porción de papas congeladas.",
+            })
+        if request.method == "GET":
+            ingredientes = producto.ingredientes_receta.order_by("id")
+            return Response(IngredienteRecetaSerializer(ingredientes, many=True).data)
+
+        Producto.objects.select_for_update().get(pk=producto.pk)
+        serializer = IngredienteRecetaSerializer(data=request.data, many=True)
+        serializer.is_valid(raise_exception=True)
+        asignaciones = [
+            (item["insumo"].pk, item.get("componente", ""))
+            for item in serializer.validated_data
+        ]
+        if len(asignaciones) != len(set(asignaciones)):
+            raise serializers.ValidationError({"detail": "Agrega cada insumo una sola vez por componente."})
+        if not asignaciones and producto.estado == Producto.Estado.ACTIVO and necesita_receta(producto):
+            raise serializers.ValidationError({"detail": (
+                "Un producto a la venta necesita su receta para descontar el inventario. "
+                "Si quieres quitarla, primero desactiva el producto."
+            )})
+        # Rolls y gohan armables no llegan aquí (usan porciones); un producto nuevo
+        # de esas categorías (ej. Sushi Burger) lleva una receta normal.
+        prefijo = {"tablas": "tabla:", "shawarmas": "shawarma:"}.get(producto.categoria)
+        if any(componente and not (
+                   componente == "opcional" and not prefijo
+                   or prefijo and componente.startswith(prefijo)
+               )
+               for _, componente in asignaciones):
+            raise serializers.ValidationError({"detail": "El componente no corresponde al producto."})
+        if producto.categoria != "shawarmas":
+            fijos = {insumo for insumo, componente in asignaciones if not componente}
+            por_roll = {insumo for insumo, componente in asignaciones if componente}
+            if fijos & por_roll:
+                raise serializers.ValidationError({
+                    "detail": "Para un mismo insumo, usa el total fijo o el desglose."
+                })
+        producto.ingredientes_receta.all().delete()
+        ingredientes = IngredienteReceta.objects.bulk_create([
+            IngredienteReceta(producto=producto, **item)
+            for item in serializer.validated_data
+        ])
+        return Response(IngredienteRecetaSerializer(ingredientes, many=True).data)
+
 
 class ZonaDeliveryViewSet(viewsets.ModelViewSet):
     """
@@ -500,7 +592,9 @@ class InventarioViewSet(viewsets.ModelViewSet):
     La edición está reservada a administración y copropietarios.
     """
 
-    queryset = Inventario.objects.filter(peso_kg__isnull=False)
+    queryset = Inventario.objects.filter(
+        Q(es_insumo=True) | Q(peso_kg__isnull=False) | Q(categoria__in=["bebestibles", "salsas_liquidas"])
+    )
     serializer_class = InventarioSerializer
     permission_classes = [PuedeAjustarInventario]
 
@@ -514,6 +608,186 @@ class InventarioViewSet(viewsets.ModelViewSet):
         "options",
     ]
     
+    def perform_destroy(self, instance):
+        from django.db.models.deletion import ProtectedError
+        if instance.movimientos.exists():
+            raise serializers.ValidationError(
+                {"detail": "Este insumo tiene movimientos registrados (ventas o mermas); se conserva para el historial."}
+            )
+        try:
+            instance.delete()
+        except ProtectedError as exc:
+            raise serializers.ValidationError(
+                {"detail": "Quita este insumo de las recetas y extras que lo usan antes de eliminarlo."}
+            ) from exc
+
+    @transaction.atomic
+    def perform_update(self, serializer):
+        antes = Inventario.objects.select_for_update().get(pk=serializer.instance.pk)
+        insumo = serializer.save()
+        registrar_ajuste(insumo, antes, self.request.user)
+
+    @action(detail=False, methods=["get", "put"], url_path="porciones")
+    @transaction.atomic
+    def porciones(self, request):
+        """
+        Porciones del Arma tu Roll / Gohan y toppings (sin receta por producto).
+        GET: grupos de opciones con sus ingredientes.
+        PUT: {"componente": "roll:relleno:Salmón", "ingredientes": [{"insumo": id, "peso_kg": "0.060"}]}
+        """
+        if request.method == "PUT":
+            datos = PorcionArmableSerializer(data=request.data)
+            datos.is_valid(raise_exception=True)
+            componente = datos.validated_data["componente"]
+            PorcionArmable.objects.select_for_update().filter(componente=componente).delete()
+            PorcionArmable.objects.bulk_create([
+                PorcionArmable(componente=componente, **item)
+                for item in datos.validated_data["ingredientes"]
+            ])
+        actuales = {}
+        for porcion in PorcionArmable.objects.select_related("insumo").order_by("id"):
+            actuales.setdefault(porcion.componente, []).append({
+                "insumo": porcion.insumo_id,
+                "insumo_nombre": porcion.insumo.nombre,
+                "peso_kg": str(porcion.peso_kg),
+            })
+        return Response([
+            {
+                "titulo": grupo["titulo"],
+                "componentes": [
+                    {"componente": clave, "nombre": nombre, "ingredientes": actuales.get(clave, [])}
+                    for clave, nombre in grupo["componentes"]
+                ],
+            }
+            for grupo in catalogo_porciones()
+        ])
+
+    @action(detail=True, methods=["get", "put"], url_path="preparacion")
+    @transaction.atomic
+    def preparacion(self, request, pk=None):
+        """
+        Receta de una preparación propia (ej. Apanado Furay), por cada 1 kg preparado.
+        PUT: [{"insumo": id, "peso_kg": "0.300"}, ...]
+        """
+        preparacion = self.get_object()
+        if not preparacion.es_preparacion:
+            raise serializers.ValidationError({"detail": "Este insumo no es una preparación propia."})
+        if request.method == "GET":
+            componentes = preparacion.componentes_preparacion.select_related("insumo").order_by("id")
+            return Response(IngredientePreparacionSerializer(componentes, many=True).data)
+        Inventario.objects.select_for_update().get(pk=preparacion.pk)
+        serializer = IngredientePreparacionSerializer(data=request.data, many=True)
+        serializer.is_valid(raise_exception=True)
+        insumos = [item["insumo"] for item in serializer.validated_data]
+        if len({insumo.pk for insumo in insumos}) != len(insumos):
+            raise serializers.ValidationError({"detail": "Agrega cada insumo una sola vez."})
+        if any(_contiene_preparacion(insumo, preparacion.pk) for insumo in insumos):
+            raise serializers.ValidationError(
+                {"detail": "Una preparación no puede incluirse a sí misma en su receta."}
+            )
+        preparacion.componentes_preparacion.all().delete()
+        componentes = IngredientePreparacion.objects.bulk_create([
+            IngredientePreparacion(preparacion=preparacion, **item)
+            for item in serializer.validated_data
+        ])
+        return Response(IngredientePreparacionSerializer(componentes, many=True).data)
+
+    @action(detail=True, methods=["post"], url_path="compra")
+    @transaction.atomic
+    def compra(self, request, pk=None):
+        """Registrar compra: suma lo que llegó. Body: {"peso_kg": "2.500"} o {"cantidad": 24}."""
+        insumo = self.get_object()
+        datos = MovimientoManualSerializer(data=request.data)
+        datos.is_valid(raise_exception=True)
+        registrar_compra(
+            insumo, request.user,
+            peso_kg=datos.validated_data.get("peso_kg"),
+            cantidad=datos.validated_data.get("cantidad"),
+            nota=datos.validated_data.get("nota", ""),
+        )
+        insumo.refresh_from_db()
+        return Response(InventarioSerializer(insumo).data)
+
+    @action(detail=True, methods=["post"], url_path="merma")
+    @transaction.atomic
+    def merma(self, request, pk=None):
+        """Registrar merma: resta lo que se perdió. Body: {"peso_kg"|"cantidad", "motivo": "vencido"|"otro", "nota"}."""
+        insumo = self.get_object()
+        datos = MovimientoManualSerializer(data=request.data)
+        datos.is_valid(raise_exception=True)
+        registrar_merma_manual(
+            insumo, request.user,
+            motivo=datos.validated_data.get("motivo", ""),
+            peso_kg=datos.validated_data.get("peso_kg"),
+            cantidad=datos.validated_data.get("cantidad"),
+            nota=datos.validated_data.get("nota", ""),
+        )
+        insumo.refresh_from_db()
+        return Response(InventarioSerializer(insumo).data)
+
+    @action(detail=False, methods=["get"], url_path="alertas")
+    def alertas(self, request):
+        """Insumos agotados o en su mínimo (o por debajo), para avisar en la caja."""
+        resultado = []
+        for insumo in self.get_queryset().filter(es_preparacion=False):
+            estado = estado_stock(insumo)
+            if estado not in ("bajo", "agotado"):
+                continue
+            por_unidad = insumo.categoria in ("bebestibles", "salsas_liquidas")
+            resultado.append({
+                "id": insumo.pk,
+                "nombre": insumo.nombre,
+                "estado": estado,
+                "unidad": "u" if por_unidad else "kg",
+                "existencia": str(insumo.cantidad if por_unidad else insumo.peso_kg),
+                "minimo": None if (insumo.minimo_cantidad if por_unidad else insumo.minimo_kg) is None
+                else str(insumo.minimo_cantidad if por_unidad else insumo.minimo_kg),
+            })
+        resultado.sort(key=lambda item: (item["estado"] != "agotado", item["nombre"].casefold()))
+        return Response(resultado)
+
+    @action(detail=False, methods=["get"], url_path="mermas")
+    def mermas(self, request):
+        """Historial de mermas. Filtros opcionales: ?desde=AAAA-MM-DD&hasta=AAAA-MM-DD"""
+        from datetime import date
+
+        qs = MovimientoInventario.objects.filter(
+            tipo=MovimientoInventario.Tipo.MERMA,
+        ).select_related("insumo", "usuario")
+        try:
+            desde = request.query_params.get("desde")
+            hasta = request.query_params.get("hasta")
+            if desde:
+                qs = qs.filter(creado_en__date__gte=date.fromisoformat(desde))
+            if hasta:
+                qs = qs.filter(creado_en__date__lte=date.fromisoformat(hasta))
+        except ValueError as exc:
+            raise serializers.ValidationError({"detail": "Usa fechas con formato AAAA-MM-DD."}) from exc
+        return Response(MovimientoInventarioSerializer(qs[:500], many=True).data)
+
+
+class MovimientoManualSerializer(serializers.Serializer):
+    """Cantidad de una compra o merma: kilos o unidades, según el insumo."""
+    peso_kg = serializers.DecimalField(
+        max_digits=10, decimal_places=3, min_value=Decimal("0.001"), required=False, allow_null=True,
+    )
+    cantidad = serializers.IntegerField(min_value=1, max_value=100000, required=False, allow_null=True)
+    motivo = serializers.ChoiceField(choices=MovimientoInventario.MotivoMerma.choices, required=False)
+    nota = serializers.CharField(max_length=255, required=False, allow_blank=True, default="")
+
+
+def _contiene_preparacion(insumo, preparacion_id, profundidad=0):
+    """True si `insumo` es la preparación o la incluye en su receta (evita ciclos)."""
+    if insumo.pk == preparacion_id or profundidad > 5:
+        return True
+    if not insumo.es_preparacion:
+        return False
+    return any(
+        _contiene_preparacion(item.insumo, preparacion_id, profundidad + 1)
+        for item in insumo.componentes_preparacion.select_related("insumo")
+    )
+
+
 class VentaViewSet(
 
     mixins.CreateModelMixin,
@@ -573,19 +847,17 @@ class VentaViewSet(
 
         serializer.save()
 
+    @transaction.atomic
     def partial_update(self, request, *args, **kwargs):
-
         """
-
         Anulación de venta (solo Administrador).
-
-        Body esperado: {"estado": "anulada"}
-
+        Body esperado: {"estado": "anulada", "destino": "merma" | "devolucion"}
+        - merma: se preparó; lo descontado queda registrado como pérdida.
+        - devolucion: no se preparó; se devuelve exactamente lo descontado.
         Si el día ya tenía cierre, se recalculan los totales de esa caja.
-
         """
-
         venta = self.get_object()
+        venta = Venta.objects.select_for_update().get(pk=venta.pk)
 
         nuevo_estado = request.data.get("estado")
 
@@ -609,20 +881,36 @@ class VentaViewSet(
 
             )
 
-        if venta.metodo_pago == Venta.MetodoPago.WEBPAY:
-
-            try:
-
-                reembolsar_venta_webpay(venta)
-
-            except serializers.ValidationError as exc:
-
-                return Response(exc.detail, status=status.HTTP_400_BAD_REQUEST)
-
+        destino = request.data.get("destino") or ""
+        if destino and destino not in Venta.DestinoAnulacion.values:
+            return Response({"destino": "Opción no válida."}, status=status.HTTP_400_BAD_REQUEST)
+        consumos = venta.movimientos_inventario.filter(
+            tipo=MovimientoInventario.Tipo.CONSUMO, resuelto=False,
+        )
+        if consumos.exists() and not destino:
+            return Response(
+                {"destino": "Indica si se preparó (merma) o si se devuelve al inventario."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        resolver_anulacion(
+            venta.movimientos_inventario.all(), destino, request.user,
+            nota=f"Venta #{venta.pk} anulada",
+        )
         venta.estado = Venta.Estado.ANULADA
-
-        venta.save(update_fields=["estado"])
-
+        venta.anulacion_inventario = destino
+        venta.save(update_fields=["estado", "anulacion_inventario"])
+        pedido = getattr(venta, "pedido_web", None)
+        if pedido is not None and pedido.estado != Pedido.Estado.CANCELADO:
+            pedido.estado = Pedido.Estado.CANCELADO
+            pedido.motivo_cancelacion = Pedido.MotivoCancelacion.OTRO
+            pedido.cancelado_por = request.user
+            pedido.cancelado_en = timezone.now()
+            pedido.save(update_fields=[
+                "estado", "motivo_cancelacion", "cancelado_por", "cancelado_en", "actualizado_en",
+            ])
+        if venta.metodo_pago == Venta.MetodoPago.WEBPAY:
+            # Al final: si Transbank rechaza la devolución, se revierte la anulación completa.
+            reembolsar_venta_webpay(venta)
         recalcular_caja_si_existe(venta.fecha_hora)
 
         return Response(VentaSerializer(venta, context={"request": request}).data)
@@ -895,6 +1183,7 @@ class SyncVentasView(APIView):
                             subtotal=subtotal,
 
                             notas=det.get("notas") or "",
+                            seleccion_receta=seleccion_para_venta(producto, det.get("seleccion_receta", {})),
 
                         )
 
@@ -903,6 +1192,8 @@ class SyncVentasView(APIView):
                     venta.total = total_detalles + cobro
 
                     venta.save(update_fields=["total"])
+
+                    descontar_inventario(venta)
 
                     creadas.append(
 
@@ -1576,7 +1867,7 @@ class CartaView(APIView):
 
     def get(self, request):
 
-        qs = Producto.objects.filter(estado=Producto.Estado.ACTIVO).order_by(
+        qs = Producto.objects.filter(estado=Producto.Estado.ACTIVO).prefetch_related("ingredientes_receta__insumo").order_by(
 
             "categoria", "nombre"
 
@@ -1697,17 +1988,11 @@ class PedidoRetornoView(APIView):
             return redirect(_frontend_pedir_redirect({"pago": "error"}))
 
         # Idempotencia: ya confirmado
-
-        if pedido.estado == Pedido.Estado.PAGADO and pedido.venta_id:
-
+        if pedido.estado in (Pedido.Estado.PAGADO, Pedido.Estado.ACEPTADO, Pedido.Estado.RECIBIDO):
             return redirect(
-
                 _frontend_pedir_redirect(
-
-                    {"pago": "ok", "pedido": pedido.pk, "venta": pedido.venta_id}
-
+                    {"pago": "ok", "pedido": pedido.pk, "codigo": pedido.codigo_seguimiento}
                 )
-
             )
 
         try:
@@ -1745,23 +2030,14 @@ class PedidoRetornoView(APIView):
                 )
 
             pedido.refresh_from_db()
-
             return redirect(
-
                 _frontend_pedir_redirect(
-
                     {
-
                         "pago": "ok",
-
                         "pedido": pedido.pk,
-
-                        "venta": pedido.venta_id or "",
-
+                        "codigo": pedido.codigo_seguimiento,
                     }
-
                 )
-
             )
 
         marcar_pedido_rechazado(pedido)
@@ -1785,15 +2061,15 @@ class PedidoViewSet(
 ):
 
     """
-
-    Pedidos web.
-
-    - POST (público): crea pedido e inicia Webpay.
-
-    - GET list (auth): solo pagados pendientes de recepción.
-
-    - POST {id}/recibir/ (auth): marca recibido en cocina.
-
+    Pedidos web. Nunca se aceptan solos.
+    - POST (público): crea el pedido (e inicia Webpay si corresponde).
+    - GET {id}/estado/?codigo=... (público): el cliente consulta su pedido.
+    - GET list (cajero y admin): pedidos por aceptar y aceptados sin entregar,
+      con los insumos que faltan.
+    - POST {id}/aceptar/ (solo Administrador): descuenta inventario, aunque quede negativo.
+    - POST {id}/cancelar/ (solo Administrador): {"motivo": "sin_stock"|"otro",
+      "destino": "merma"|"devolucion" si ya estaba aceptado}. Devuelve el pago Webpay.
+    - POST {id}/recibir/ (cajero y admin): pedido aceptado, entregado o retirado.
     """
 
     serializer_class = PedidoSerializer
@@ -1805,11 +2081,10 @@ class PedidoViewSet(
     )
 
     def get_permissions(self):
-
-        if self.action == "create":
-
+        if self.action in ("create", "estado"):
             return [AllowAny()]
-
+        if self.action in ("aceptar", "cancelar"):
+            return [EsAdministrador()]
         return [EsCajeroOAdministrador()]
 
     def get_throttles(self):
@@ -1825,11 +2100,9 @@ class PedidoViewSet(
         qs = super().get_queryset()
 
         if self.action == "list":
-
             return qs.filter(
-                estado__in=(Pedido.Estado.PAGADO, Pedido.Estado.EN_TIENDA)
-            )
-
+                estado__in=(*Pedido.POR_ACEPTAR, Pedido.Estado.ACEPTADO)
+            ).select_related("aceptado_por").order_by("creado_en")
         return qs
 
     def create(self, request, *args, **kwargs):
@@ -1849,6 +2122,7 @@ class PedidoViewSet(
             return Response(
                 {
                     "pedido_id": pedido.pk,
+                    "codigo": pedido.codigo_seguimiento,
                     "metodo_pago": pedido.metodo_pago,
                     "total": str(pedido.total),
                 },
@@ -1891,20 +2165,75 @@ class PedidoViewSet(
 
         )
 
-    @action(detail=True, methods=["post"], url_path="recibir")
+    # Sin autenticación: un token vencido en el navegador del cliente no debe bloquearlo.
+    @action(detail=True, methods=["get"], url_path="estado", authentication_classes=[])
+    def estado(self, request, pk=None):
+        """Seguimiento público: requiere la clave entregada al cliente al pedir."""
+        import secrets as _secrets
 
-    def recibir(self, request, pk=None):
+        pedido = Pedido.objects.filter(pk=pk).first()
+        codigo = request.query_params.get("codigo") or ""
+        if pedido is None or not codigo or not _secrets.compare_digest(
+            codigo, pedido.codigo_seguimiento
+        ):
+            return Response({"detail": "Pedido no encontrado."}, status=status.HTTP_404_NOT_FOUND)
+        if pedido.estado == Pedido.Estado.CANCELADO:
+            if pedido.motivo_cancelacion == Pedido.MotivoCancelacion.SIN_STOCK:
+                titulo = "Pedido cancelado por insuficiencia de stock"
+            else:
+                titulo = "Pedido cancelado por el local"
+            mensaje = "Por favor, contáctate con el local."
+            if pedido.metodo_pago == Pedido.MetodoPago.WEBPAY:
+                mensaje += " Se solicitó la devolución de tu pago a Webpay."
+            situacion = "cancelado"
+        elif pedido.estado in Pedido.POR_ACEPTAR:
+            titulo, situacion = "Esperando confirmación del local", "por_aceptar"
+            mensaje = "Tu pedido llegó. Te avisaremos aquí cuando el local lo acepte."
+        elif pedido.estado in (Pedido.Estado.ACEPTADO, Pedido.Estado.RECIBIDO):
+            titulo, situacion = "¡Pedido aceptado!", "aceptado"
+            mensaje = "El local aceptó tu pedido y lo está preparando."
+        elif pedido.estado == Pedido.Estado.ESPERANDO_PAGO:
+            titulo, situacion = "Esperando el pago", "esperando_pago"
+            mensaje = "Aún no se confirma el pago con Webpay."
+        else:
+            titulo, situacion = "Compra no realizada", "rechazado"
+            mensaje = "El pago no se completó. No se cobró nada."
+        return Response({
+            "pedido": pedido.pk,
+            "estado": situacion,
+            "titulo": titulo,
+            "mensaje": mensaje,
+            "motivo": pedido.motivo_cancelacion,
+        })
 
+    @action(detail=True, methods=["post"], url_path="aceptar")
+    def aceptar(self, request, pk=None):
+        """Solo el Administrador. Acepta aunque falte stock (el inventario queda en negativo)."""
+        pedido = aceptar_pedido(self.get_object(), request.user)
+        return Response(PedidoSerializer(pedido).data)
+
+    @action(detail=True, methods=["post"], url_path="cancelar")
+    def cancelar(self, request, pk=None):
+        """Solo el Administrador. Ver docstring de la clase para el cuerpo."""
         pedido = self.get_object()
+        venta_fecha = pedido.venta.fecha_hora if pedido.venta_id else None
+        pedido = cancelar_pedido(
+            pedido,
+            request.user,
+            motivo=request.data.get("motivo") or Pedido.MotivoCancelacion.SIN_STOCK,
+            destino=request.data.get("destino") or "",
+        )
+        if venta_fecha:
+            recalcular_caja_si_existe(venta_fecha)
+        return Response(PedidoSerializer(pedido).data)
 
-        if pedido.estado not in (Pedido.Estado.PAGADO, Pedido.Estado.EN_TIENDA):
-
+    @action(detail=True, methods=["post"], url_path="recibir")
+    def recibir(self, request, pk=None):
+        pedido = self.get_object()
+        if pedido.estado != Pedido.Estado.ACEPTADO:
             return Response(
-
-                {"detail": "Solo se pueden recibir pedidos pagados o por cobrar en tienda."},
-
+                {"detail": "Solo se pueden marcar como recibidos los pedidos aceptados por el Administrador."},
                 status=status.HTTP_400_BAD_REQUEST,
-
             )
 
         if pedido.venta_id is None:

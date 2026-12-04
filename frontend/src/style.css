@@ -396,29 +396,31 @@ select {
 
 .product-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-  gap: 14px;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 15rem), 1fr));
+  gap: 16px;
 }
 
 .product {
   text-align: left;
+  min-width: 0;
+  overflow-wrap: anywhere;
   background: var(--white);
   border: 2px solid var(--navy);
   border-radius: 14px;
-  padding: 12px;
+  padding: 16px;
   color: var(--text);
   cursor: default;
-  min-height: 108px;
+  min-height: 9rem;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 10px;
+  gap: 14px;
   box-shadow: var(--shadow-hard-sm);
 }
 
 .product .cat {
   color: var(--red);
-  font-size: 0.68rem;
+  font-size: 0.78rem;
   text-transform: uppercase;
   letter-spacing: 0.08em;
   font-weight: 800;
@@ -427,7 +429,7 @@ select {
 
 .product h3 {
   margin: 0;
-  font-size: 0.92rem;
+  font-size: 1.06rem;
   font-weight: 800;
   text-transform: uppercase;
   line-height: 1.25;
@@ -435,10 +437,10 @@ select {
 }
 
 .product .desc {
-  margin: 4px 0 0;
-  font-size: 0.72rem;
-  color: var(--muted);
-  line-height: 1.3;
+  margin: 6px 0 0;
+  font-size: 1rem;
+  color: var(--navy);
+  line-height: 1.5;
   font-weight: 500;
   text-transform: none;
 }
@@ -468,8 +470,8 @@ select {
 }
 
 .btn-cart-add {
-  width: 40px;
-  height: 40px;
+  width: 44px;
+  height: 44px;
   padding: 0;
   display: inline-flex;
   align-items: center;
@@ -1937,8 +1939,8 @@ select {
 
 .pedir-item {
   display: grid;
-  grid-template-columns: 10px 1fr auto;
-  gap: 14px;
+  grid-template-columns: 10px minmax(0, 1fr) auto;
+  gap: 12px;
   align-items: center;
   background: rgba(255, 255, 255, 0.9);
   border: 1px solid rgba(26, 26, 75, 0.06);
@@ -1972,20 +1974,21 @@ select {
 
 .pedir-item-body {
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .pedir-item-body h3 {
   margin: 0 0 4px;
-  font-size: 1.02rem;
+  font-size: 1.1rem;
   font-weight: 800;
-  line-height: 1.2;
+  line-height: 1.3;
 }
 
 .pedir-item-body p {
   margin: 0 0 8px;
-  font-size: 0.86rem;
-  line-height: 1.35;
-  color: rgba(26, 26, 75, 0.62);
+  font-size: 1rem;
+  line-height: 1.5;
+  color: var(--navy);
 }
 
 .pedir-item-price {
@@ -2895,14 +2898,14 @@ select {
   }
 
   .pedir-item {
-    grid-template-columns: 8px 1fr auto;
+    grid-template-columns: 8px minmax(0, 1fr) auto;
     gap: 10px;
     padding: 12px;
   }
 
   .pedir-item-add {
-    width: 40px;
-    height: 40px;
+    width: 44px;
+    height: 44px;
     font-size: 1.35rem;
   }
 }
@@ -2977,8 +2980,8 @@ select {
 
 .pedir-item-add.pedir-item-promocion {
   width: auto;
-  padding-inline: 8px;
-  font-size: 0.75rem;
+  padding-inline: 10px;
+  font-size: 0.875rem;
 }
 
 [data-promocion][hidden] {
@@ -3047,7 +3050,7 @@ p.promo-descripcion,
   margin: 4px 0 0;
   font-size: 1rem;
   font-weight: 700;
-  line-height: 1.35;
+  line-height: 1.5;
   color: var(--navy);
   overflow-wrap: anywhere;
 }
@@ -3056,3 +3059,399 @@ p.promo-descripcion,
 .pedir-modal-body > p.promo-descripcion {
   margin: 0 0 12px;
 }
+
+.inventario-panel {
+  --control-height: 2.75rem;
+}
+
+.inv-form,
+.inv-filtros {
+  display: grid;
+  align-items: start;
+  gap: .75rem;
+  margin-block: 1rem;
+}
+
+.inv-form {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.35fr) minmax(0, 1fr);
+}
+
+.inv-form .field {
+  min-width: 0;
+  margin: 0;
+}
+
+.inv-form .field > span {
+  display: block;
+  margin-bottom: .35rem;
+  font-weight: 700;
+}
+
+.inv-form > button {
+  grid-column: 1 / -1;
+  width: auto;
+  justify-self: start;
+}
+
+.inv-filtros {
+  grid-template-columns: minmax(0, 20rem) minmax(0, 16rem);
+  padding-block: .75rem;
+  border-top: 1px solid #dedde7;
+}
+
+.inventario-panel input,
+.inventario-panel select {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: var(--control-height);
+  padding: .45rem .65rem;
+  border: 1px solid #aaa8bb;
+  border-radius: .5rem;
+  background: #fff;
+  color: var(--navy);
+  font: inherit;
+}
+
+.inventario-panel :is(input, select):focus-visible {
+  outline: 2px solid var(--navy);
+  outline-offset: 2px;
+}
+
+.inv-peso {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: .4rem;
+}
+
+.inv-tabla {
+  width: 100%;
+  table-layout: fixed;
+}
+
+.inv-tabla :is(th, td):nth-child(3) { width: 30%; }
+.inv-tabla :is(th, td):last-child { width: 11rem; }
+.inv-tabla td { vertical-align: top; }
+.inv-tabla tr[hidden] { display: none; }
+
+.inv-acciones .row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .4rem;
+  margin: 0;
+}
+
+.inv-acciones .btn {
+  width: auto;
+  min-height: var(--control-height);
+  padding: .35rem .65rem;
+}
+
+.inv-bebida {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .55rem;
+}
+
+.inv-bebida[hidden] { display: none; }
+
+.inv-bebida label {
+  display: grid;
+  grid-template-rows: 1fr auto;
+  gap: .25rem;
+  min-width: 0;
+  font-size: .875rem;
+  line-height: 1.2;
+}
+
+.inv-producto-stock { grid-column: 1 / -1; }
+
+@media (max-width: 900px) {
+  .inv-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .inv-tabla, .inv-tabla tbody { display: block; }
+  .inv-tabla thead { display: none; }
+  .inv-tabla tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: .75rem;
+    margin-bottom: .75rem;
+    padding: .75rem;
+    border: 1px solid #dedde7;
+    border-radius: .75rem;
+  }
+  .inv-tabla td { display: block; padding: 0; border: 0; }
+  .inv-tabla td:nth-child(3), .inv-tabla td:last-child { width: auto; grid-column: 1 / -1; }
+  .inv-tabla td[data-label]::before { content: attr(data-label); display: block; margin-bottom: .35rem; font-weight: 700; }
+}
+
+@media (max-width: 540px) {
+  .inv-form, .inv-filtros, .inv-tabla tr { grid-template-columns: minmax(0, 1fr); }
+}
+
+.receta-boton { width: auto; margin-inline-end: .5rem; }
+.receta-dialog { width: min(44rem, calc(100% - 2rem)); max-height: 85dvh; overflow: auto; }
+.receta-dialog::backdrop { background: rgb(22 21 52 / 55%); }
+.receta-fila { display: grid; grid-template-columns: 2fr 1fr auto auto; gap: .5rem; align-items: end; margin-block: .75rem; }
+.receta-fila input, .receta-fila select { width: 100%; min-width: 0; }
+.receta-error { color: #ad202a; }
+@media (max-width: 580px) {
+  .receta-fila { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .receta-fila label:first-child { grid-column: 1 / -1; }
+}
+
+.receta-dialog { width: min(50rem, calc(100% - 2rem)); margin: auto; padding: clamp(1rem, 3vw, 2rem); }
+.receta-dialog .row-actions { flex-wrap: wrap; gap: .6rem; }
+.receta-fila { padding: .75rem; border: 1px solid #d9d8e5; border-radius: .75rem; }
+
+.carta-receta-acciones { width: 10rem; }
+
+.receta-componente { grid-column: 1 / -1; }
+
+.promo-grupo {
+  display: grid;
+  gap: .6rem;
+  min-width: 0;
+  margin-block: .75rem;
+  padding: .75rem;
+  border: 1px solid #dedde7;
+  border-radius: .75rem;
+}
+.promo-grupo label, .promo-omisiones label { display: block; }
+.promo-grupo select, .promo-grupo input:not([type="checkbox"]) { width: 100%; }
+.promo-grupo [data-promo-personalizacion] > label { margin-top: .45rem; }
+.promo-omisiones { margin-top: .5rem; }
+
+.promo-fila {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(4.75rem, 6rem) auto;
+  gap: .6rem;
+  align-items: end;
+}
+.promo-fila > label { min-width: 0; }
+.promo-fila .btn { width: auto; margin: 0; }
+.promo-fila :is(select, input) { box-sizing: border-box; min-height: 2.75rem; }
+@media (max-width: 480px) {
+  .promo-fila { grid-template-columns: minmax(0, 1fr) auto; }
+  .promo-fila > label:first-child { grid-column: 1 / -1; }
+}
+
+.producto-modal { width: min(100%, 48rem); max-width: 48rem; }
+.producto-modal .promo-grupo-edicion { padding: clamp(.75rem, 2vw, 1.25rem); }
+.producto-modal .promo-fila { gap: clamp(.65rem, 2vw, 1rem); }
+.producto-modal .promo-fila label { font-weight: 700; }
+.producto-modal .promo-fila :is(select, input) {
+  margin-top: .35rem;
+  padding: .45rem .65rem;
+  border: 1px solid #aaa8bb;
+  border-radius: .5rem;
+  background: #fff;
+  color: var(--navy);
+  font: inherit;
+  font-weight: normal;
+}
+
+.inv-bebida label[hidden], .inv-form .field[hidden] { display: none; }
+
+.receta-fila label { display: grid; gap: .35rem; min-width: 0; }
+.receta-fila :is(input, select) {
+  padding: .45rem .6rem;
+  min-height: 2.6rem;
+  border: 1px solid #aaa8bb;
+  border-radius: .5rem;
+  background: #fff;
+  color: var(--navy);
+  font: inherit;
+}
+.receta-componente small { line-height: 1.35; }
+
+.receta-roll, .receta-parte { border: 1px solid #dedde7; border-radius: .75rem; padding: .75rem; margin-block: .65rem; }
+.receta-roll > summary { cursor: pointer; font-weight: 800; }
+.receta-parte h3 { margin: 0 0 .5rem; font-size: 1rem; }
+.receta-parte > .btn { width: auto; }
+.receta-dialog button[hidden] { display: none; }
+
+/* --- Pedidos web por aceptar, avisos de stock y anulación con merma/devolución --- */
+.pedido-estado {
+  display: inline-block;
+  margin-inline-start: .5rem;
+  padding: .1rem .55rem;
+  border-radius: 999px;
+  font-size: .78rem;
+  font-weight: 800;
+  vertical-align: middle;
+}
+.pedido-estado.is-pendiente { background: #fff1c2; color: #6b4b00; }
+.pedido-estado.is-aceptado { background: #dff3e8; color: var(--ok); }
+.pedido-card.is-sin-stock { border-color: var(--red); box-shadow: 3px 3px 0 var(--red); }
+.pedido-sin-stock {
+  border: 2px solid var(--red);
+  border-radius: 8px;
+  padding: .6rem .8rem;
+  margin: .6rem 0;
+  background: #fff3f3;
+  color: #8c1218;
+}
+.pedido-sin-stock ul { margin: .35rem 0; padding-left: 1.1rem; }
+.pedido-sin-stock p { margin: .25rem 0 0; font-size: .85rem; }
+.aviso-pedido { border: 1px solid #dedde7; border-radius: .75rem; padding: .6rem .8rem; margin-block: .6rem; }
+.aviso-pedido.is-sin-stock { border: 2px solid var(--red); background: #fff6f6; }
+.aviso-pedido h3 { margin: 0 0 .25rem; font-size: 1rem; }
+.aviso-pedido p { margin: .2rem 0; }
+.decision-opciones { display: grid; gap: .6rem; margin-block: 1rem; }
+.decision-opciones .btn { display: grid; gap: .2rem; text-align: left; padding: .75rem 1rem; }
+.decision-opciones .btn small { font-weight: 500; opacity: .85; }
+.inv-check { display: flex; align-items: center; gap: .4rem; margin-top: .35rem; font-size: .85rem; }
+.inv-check input { width: auto; }
+.mermas-resumen { display: flex; flex-wrap: wrap; gap: .4rem 1.2rem; padding-left: 1.1rem; margin: .5rem 0 1rem; }
+.receta-dialog .receta-fila:has([name=gramos]) { grid-template-columns: 2fr 1fr auto; }
+.pedir-result-espera { font-size: .85rem; opacity: .75; }
+.inv-guardar {
+  position: sticky;
+  top: .5rem;
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .6rem;
+  margin: .75rem 0;
+  padding: .6rem .8rem;
+  border: 2px solid var(--navy);
+  border-radius: 10px;
+  background: #fff7d6;
+  box-shadow: 3px 3px 0 var(--navy);
+  font-weight: 700;
+}
+.inv-guardar[hidden] { display: none; }
+.inv-tabla tr.is-dirty td { background: #fffbea; }
+.inv-tabla tr.has-error td { background: #fff1f1; }
+.inv-preparacion[hidden], [data-inv-peso][hidden] { display: none; }
+
+/* --- Aviso de stock bajo, compras y mermas manuales --- */
+.aviso-stock {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .6rem;
+  margin: 0 0 1rem;
+  padding: .6rem .9rem;
+  border: 2px solid var(--red);
+  border-radius: 10px;
+  background: #fff3f3;
+  color: #8c1218;
+}
+.nav-badge-alerta { background: var(--red); color: #fff; }
+.insignia-stock {
+  display: inline-block;
+  margin-bottom: .3rem;
+  padding: .1rem .5rem;
+  border-radius: 999px;
+  font-size: .72rem;
+  font-weight: 800;
+}
+.insignia-stock.is-agotado { background: var(--red); color: #fff; }
+.insignia-stock.is-bajo { background: #fff1c2; color: #6b4b00; }
+.insignia-stock.is-sin-registro { background: #ececf3; color: var(--muted); }
+[data-inv-minimo][hidden] { display: none; }
+.mov-motivo { border: 1px solid #dedde7; border-radius: .75rem; padding: .6rem .8rem; margin-block: .6rem; display: grid; gap: .35rem; }
+.mov-motivo label { display: flex; align-items: center; gap: .4rem; }
+.mov-motivo input { width: auto; }
+.inv-acciones .row-actions { flex-wrap: wrap; gap: .4rem; }
+.inv-acciones .row-actions .btn { width: auto; }
+
+/* Recuadro de preparación propia (Apanado Furay, Pollo Furay) */
+.inv-preparacion {
+  display: grid;
+  gap: .35rem;
+  justify-items: start;
+  padding: .55rem .7rem;
+  border: 1px dashed #b9b8cc;
+  border-radius: 8px;
+  background: #f6f6fb;
+  max-width: 18rem;
+}
+.inv-preparacion[hidden] { display: none; }
+.inv-prep-etiqueta {
+  font-size: .72rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: .03em;
+  color: var(--navy);
+}
+.inv-prep-texto { margin: 0; font-size: .8rem; line-height: 1.3; color: var(--muted); }
+.inv-preparacion .inv-prep-boton {
+  width: auto;
+  padding: .35rem .8rem;
+  font-size: .8rem;
+  box-shadow: 2px 2px 0 #000;
+}
+.inv-prep-alerta { font-size: .76rem; font-weight: 700; color: #ad202a; }
+
+/* Tabla de inventario con columna Mínimo y acciones Compra / Merma / Quitar */
+.inv-form {
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr) minmax(0, 1.35fr) minmax(0, .9fr) minmax(0, 1fr);
+}
+@media (min-width: 901px) {
+  .inv-tabla :is(th, td):nth-child(1) { width: 15%; }
+  .inv-tabla :is(th, td):nth-child(2) { width: 14%; }
+  .inv-tabla :is(th, td):nth-child(3) { width: 27%; }
+  .inv-tabla :is(th, td):nth-child(4) { width: 13%; }
+  .inv-tabla :is(th, td):last-child { width: 8.5rem; }
+}
+.inv-acciones .row-actions { flex-direction: column; align-items: stretch; }
+.inv-acciones .row-actions .btn {
+  width: 100%;
+  min-height: 2.25rem;
+  padding: .3rem .6rem;
+  font-size: .8rem;
+  box-shadow: 2px 2px 0 var(--navy);
+}
+@media (max-width: 900px) {
+  .inv-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .inv-acciones .row-actions { flex-direction: row; flex-wrap: wrap; }
+  .inv-acciones .row-actions .btn { width: auto; }
+}
+@media (max-width: 540px) {
+  .inv-form { grid-template-columns: minmax(0, 1fr); }
+}
+/* Mínimo: el número arriba y la unidad abajo, para que se lea bien en columnas angostas */
+[data-inv-minimo] .inv-peso { grid-template-columns: minmax(0, 1fr); gap: .3rem; }
+[data-inv-minimo] select { min-height: 2.2rem; padding-block: .2rem; }
+
+/* Porciones Arma tu Roll / Gohan */
+.porcion-grupo {
+  border: 1px solid var(--line, #e3e3ea);
+  border-radius: 10px;
+  margin: 10px 0;
+  background: #fff;
+}
+.porcion-grupo > summary {
+  cursor: pointer;
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+}
+.porcion-lista {
+  list-style: none;
+  margin: 0;
+  padding: 0 14px 10px;
+}
+.porcion-fila {
+  display: grid;
+  grid-template-columns: minmax(140px, 1fr) 2fr auto;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line, #eee);
+}
+.porcion-detalle { font-size: 0.92rem; }
+.porcion-editar { width: auto; padding: 6px 14px; }
+@media (max-width: 640px) {
+  .porcion-fila { grid-template-columns: 1fr auto; }
+  .porcion-detalle { grid-column: 1 / -1; order: 3; }
+}
+
+#productos-sin-descuento summary { cursor: pointer; color: #6b4b00; }
+.sin-descuento-lista { margin: 10px 0 0; padding-left: 18px; columns: 2 320px; }
+.sin-descuento-lista li { margin: 4px 0; break-inside: avoid; }

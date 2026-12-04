@@ -29,6 +29,22 @@ export const VEGETALES_GOHAN = [
   "Maíz cancha",
 ];
 
+export function componentesRecetaGohan() {
+  return [
+    ...PROTEINAS_GOHAN.map((nombre) => [`gohan:proteina:${nombre}`, `Proteína · ${nombre}`]),
+    ...VEGETALES_GOHAN.map((nombre) => [`gohan:vegetal:${nombre}`, `Vegetal · ${nombre}`]),
+    ...ESPOLVOREADOS_GOHAN.map((nombre) => [`gohan:espolvoreado:${nombre}`, `Espolvoreado · ${nombre}`]),
+  ];
+}
+
+export function seleccionRecetaGohan(cfg) {
+  return { elegidos: [
+    `gohan:proteina:${cfg.proteina}`,
+    `gohan:espolvoreado:${cfg.espolvoreado}`,
+    ...cfg.vegetales.map((nombre) => `gohan:vegetal:${nombre}`),
+  ] };
+}
+
 export function esGohan(producto) {
   return producto?.categoria === "gohan" && producto?.nombre === NOMBRE_GOHAN;
 }

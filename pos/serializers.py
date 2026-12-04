@@ -1,17 +1,21 @@
 """
 Serializers DRF — El Tenedor.
 Incluye Venta anidada con DetalleVenta y el payload de sync offline masivo.
-Sin control de stock: las ventas no descuentan cantidades de inventario.
+Las ventas descuentan inventario por receta (ver services_inventario).
 """
+from types import SimpleNamespace
 import base64
 import binascii
 from io import BytesIO
 from datetime import timedelta
 from decimal import Decimal
+from django.db.models import Q
 from PIL import Image, ImageOps, UnidentifiedImageError
 from django.db import transaction
 from django.utils import timezone
 from rest_framework import serializers
+from .services_inventario import descontar_inventario, estado_stock, faltantes_de, seleccion_para_venta
+from .models import IngredientePreparacion, IngredienteReceta, MovimientoInventario
 from .models import (
     CajaDiaria,
     CustomUser,
@@ -77,8 +81,266 @@ class CustomUserSerializer(serializers.ModelSerializer):
         model = CustomUser
         fields = ("id", "username", "first_name", "last_name", "email", "rol")
         read_only_fields = fields
+class SeleccionRecetaBaseSerializer(serializers.Serializer):
+    sabor_extra = serializers.ChoiceField(choices=Inventario.SABORES_EXTRA, required=False)
+    salsa_incluida = serializers.IntegerField(min_value=1, required=False)
+
+    def validate_salsa_incluida(self, valor):
+        if not Producto.objects.filter(
+            pk=valor, categoria=Producto.Categoria.SALSA_SHAWARMA,
+        ).exists():
+            raise serializers.ValidationError("Selecciona una salsa de shawarma válida.")
+        return valor
+
+    omitidos = serializers.ListField(
+        child=serializers.RegexField(r"^(tabla:[0-9]{1,2}:[0-8]|insumo:[1-9][0-9]*|shawarma:ingrediente:.+)$", max_length=100),
+        required=False, max_length=40,
+    )
+    elegidos = serializers.ListField(
+        child=serializers.CharField(max_length=100),
+        required=False, max_length=8,
+    )
+
+
+class UnidadPromocionSerializer(SeleccionRecetaBaseSerializer):
+    producto = serializers.IntegerField(min_value=1)
+
+
+class SeleccionRecetaSerializer(SeleccionRecetaBaseSerializer):
+    unidades_promo = UnidadPromocionSerializer(many=True, required=False, max_length=40)
+
+
+class GrupoPromocionSerializer(serializers.Serializer):
+    cantidad = serializers.IntegerField(min_value=1, max_value=40)
+    productos = serializers.ListField(
+        child=serializers.IntegerField(min_value=1), min_length=1, max_length=100,
+    )
+
+
+class IngredienteRecetaSerializer(serializers.ModelSerializer):
+    insumo = serializers.PrimaryKeyRelatedField(
+        queryset=Inventario.objects.filter(Q(es_insumo=True) | Q(peso_kg__isnull=False)),
+    )
+    peso_kg = serializers.DecimalField(
+        max_digits=10, decimal_places=3, min_value=Decimal("0.001"),
+    )
+
+    class Meta:
+        model = IngredienteReceta
+        fields = ("insumo", "peso_kg", "componente")
+        validators = []
+
+
+class IngredientePreparacionSerializer(serializers.ModelSerializer):
+    """Ingrediente de una preparación propia, por cada 1 kg preparado."""
+    # Mismo criterio que las recetas de productos: incluye los insumos antiguos con peso
+    # (Pollo, Carne, Lechuga, Palta) que no estaban marcados como insumo.
+    insumo = serializers.PrimaryKeyRelatedField(
+        queryset=Inventario.objects.filter(Q(es_insumo=True) | Q(peso_kg__isnull=False))
+        .exclude(categoria__in=["bebestibles", "salsas_liquidas"]),
+    )
+    insumo_nombre = serializers.CharField(source="insumo.nombre", read_only=True)
+    peso_kg = serializers.DecimalField(max_digits=10, decimal_places=3, min_value=Decimal("0.001"))
+
+    class Meta:
+        model = IngredientePreparacion
+        fields = ("insumo", "insumo_nombre", "peso_kg")
+
+
+class PorcionArmableSerializer(serializers.Serializer):
+    """Ingredientes de una opción del Arma tu Roll / Gohan (gramos por porción)."""
+    componente = serializers.ChoiceField(choices=[])
+    ingredientes = IngredientePreparacionSerializer(many=True, max_length=10)
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        from .armables import COMPONENTES_VALIDOS
+        self.fields["componente"].choices = sorted(COMPONENTES_VALIDOS)
+
+    def validate_ingredientes(self, ingredientes):
+        insumos = [item["insumo"].pk for item in ingredientes]
+        if len(set(insumos)) != len(insumos):
+            raise serializers.ValidationError("Agrega cada insumo una sola vez.")
+        return ingredientes
+
+
+class MovimientoInventarioSerializer(serializers.ModelSerializer):
+    insumo_nombre = serializers.CharField(source="insumo.nombre", read_only=True)
+    usuario_nombre = serializers.SerializerMethodField()
+    tipo_display = serializers.CharField(source="get_tipo_display", read_only=True)
+    motivo_display = serializers.CharField(source="get_motivo_merma_display", read_only=True)
+
+    class Meta:
+        model = MovimientoInventario
+        fields = (
+            "id", "tipo", "tipo_display", "motivo_merma", "motivo_display",
+            "insumo", "insumo_nombre", "peso_kg", "cantidad",
+            "producto_nombre", "venta", "pedido", "usuario_nombre", "nota", "creado_en",
+        )
+        read_only_fields = fields
+
+    def get_usuario_nombre(self, movimiento):
+        usuario = movimiento.usuario
+        if usuario is None:
+            return ""
+        return usuario.get_full_name() or usuario.username
+
+
+def nombre_salsa_liquida(nombre):
+    """Las salsas líquidas se llaman «Salsa …» para no confundirlas con el insumo
+    del mismo nombre (ej. «Salsa Ciboulette» y la ciboulette fresca)."""
+    nombre = (nombre or "").strip()
+    if not nombre or nombre.casefold().startswith("salsa"):
+        return nombre
+    return f"Salsa {nombre}"
+
+
+def descuenta_por_porcion(categoria, nombre):
+    """
+    Productos que descuentan un peso fijo por porción de un insumo:
+    extras de shawarma, palta extra y productos comprados listos
+    (papas fritas y aros de cebolla, que se compran congelados).
+    """
+    nombre = (nombre or "").strip().casefold()
+    return (
+        categoria == Producto.Categoria.EXTRA_SHAWARMA
+        or (categoria == Producto.Categoria.AGREGADOS and nombre == "palta extra")
+        or categoria == Producto.Categoria.PAPAS
+        or nombre.startswith("aros de cebolla")
+    )
+
+
+def necesita_receta(producto):
+    """Productos que solo descuentan inventario si tienen receta."""
+    from .armables import TOPPINGS_PORCION, TOPPINGS_SALSA, NOMBRE_FURAY, es_armable
+    nombre = producto.nombre.strip().casefold()
+    if producto.categoria == Producto.Categoria.PROMOCIONES or es_armable(producto):
+        return False
+    if producto.categoria in {Producto.Categoria.BEBESTIBLES, Producto.Categoria.SALSA_SHAWARMA}:
+        return False
+    if nombre in TOPPINGS_SALSA or nombre in TOPPINGS_PORCION or nombre in {"salsa extra", NOMBRE_FURAY.casefold()}:
+        return False
+    if producto.categoria == Producto.Categoria.PAPAS:
+        return nombre != "papas fritas normales"
+    return not descuenta_por_porcion(producto.categoria, producto.nombre)
+
+
+def estado_inventario_producto(producto):
+    """
+    Cómo descuenta inventario un producto y si le falta algo.
+    Devuelve {"descuenta": bool, "aviso": str}. «descuenta» es False cuando una
+    venta de este producto hoy no restaría nada del inventario.
+    """
+    from .armables import ingredientes_de_descripcion
+    recetas = list(producto.ingredientes_receta.all())
+    avisos = []
+    descuenta = True
+    if producto.categoria in {Producto.Categoria.BEBESTIBLES, Producto.Categoria.SALSA_SHAWARMA}:
+        if not Inventario.objects.filter(producto_stock=producto).exists():
+            descuenta = False
+            avisos.append("Sin vincular en Inventario")
+    if descuenta_por_porcion(producto.categoria, producto.nombre) and not (
+        producto.extra_insumo_id and producto.extra_peso_kg
+    ):
+        descuenta = False
+        avisos.append("Falta la porción en gramos")
+    if necesita_receta(producto) and not recetas:
+        descuenta = False
+        avisos.append("Sin receta: no descuenta")
+    if producto.categoria == Producto.Categoria.SHAWARMAS and recetas:
+        en_descripcion = {parte.casefold() for parte in ingredientes_de_descripcion(producto.descripcion)}
+        sueltos = sorted({
+            r.componente.split(":", 2)[2] for r in recetas
+            if r.componente.startswith("shawarma:ingrediente:")
+            and r.componente.split(":", 2)[2].casefold() not in en_descripcion
+        })
+        if sueltos:
+            avisos.append(
+                "Revisa la receta: " + ", ".join(sueltos)
+                + " ya no está en la descripción (quitarlo en la caja no lo restaría)"
+            )
+    return {"descuenta": descuenta, "aviso": " · ".join(avisos)}
+
+
 class InventarioSerializer(serializers.ModelSerializer):
-    peso_kg = serializers.DecimalField(max_digits=10, decimal_places=3, min_value=Decimal("0"))
+    # La existencia puede quedar negativa por ventas (el local no deja de vender).
+    # Solo se exige >= 0 cuando alguien escribe un valor nuevo a mano.
+    cantidad = serializers.IntegerField(
+        min_value=-2147483648, max_value=2147483647, required=False, allow_null=True,
+    )
+
+    peso_kg = serializers.DecimalField(
+        max_digits=10, decimal_places=3, required=False, allow_null=True,
+    )
+    componentes_preparacion = serializers.SerializerMethodField()
+    estado_stock = serializers.SerializerMethodField()
+    minimo_kg = serializers.DecimalField(
+        max_digits=10, decimal_places=3, min_value=Decimal("0"), required=False, allow_null=True,
+    )
+    minimo_cantidad = serializers.IntegerField(min_value=0, required=False, allow_null=True)
+
+    def get_estado_stock(self, insumo):
+        return estado_stock(insumo)
+
+    def get_componentes_preparacion(self, insumo):
+        if not insumo.es_preparacion:
+            return []
+        return IngredientePreparacionSerializer(
+            insumo.componentes_preparacion.select_related("insumo").order_by("id"), many=True,
+        ).data
+
+    def _sin_negativo_nuevo(self, campo, valor):
+        anterior = getattr(self.instance, campo, None) if self.instance else None
+        if valor is not None and valor < 0 and valor != anterior:
+            raise serializers.ValidationError("Ingresa una existencia de 0 o más.")
+        return valor
+
+    def validate_peso_kg(self, valor):
+        return self._sin_negativo_nuevo("peso_kg", valor)
+
+    def validate_cantidad(self, valor):
+        return self._sin_negativo_nuevo("cantidad", valor)
+    volumen_litros = serializers.DecimalField(
+        max_digits=8, decimal_places=3, min_value=Decimal("0.001"), required=False, allow_null=True,
+    )
+
+    def validate(self, attrs):
+        instancia = self.instance
+        categoria = attrs.get("categoria", getattr(instancia, "categoria", "otros"))
+        sabor = attrs.get("sabor_extra", getattr(instancia, "sabor_extra", None))
+        if sabor and categoria != "salsas_liquidas":
+            raise serializers.ValidationError({"sabor_extra": "El sabor solo corresponde al inventario de salsas."})
+        por_volumen = categoria in {"bebestibles", "salsas_liquidas"}
+        if instancia and categoria != instancia.categoria and (
+            por_volumen or instancia.categoria in {"bebestibles", "salsas_liquidas"}
+        ):
+            raise serializers.ValidationError({"categoria": "Crea un registro aparte para cambiar el tipo de inventario."})
+        if por_volumen:
+            producto = attrs.get("producto_stock", getattr(instancia, "producto_stock", None))
+            if instancia is None:
+                attrs.setdefault("cantidad", None)
+            if producto:
+                es_bebida = producto.categoria == Producto.Categoria.BEBESTIBLES
+                es_salsa = producto.categoria == Producto.Categoria.SALSA_SHAWARMA or (
+                    producto.nombre.strip().casefold() == "salsa extra"
+                )
+                if not (es_bebida if categoria == "bebestibles" else es_salsa):
+                    raise serializers.ValidationError({"producto_stock": "El producto debe corresponder a la categoría del inventario."})
+            attrs["peso_kg"] = None
+        else:
+            attrs["es_insumo"] = True
+            if instancia is None:
+                attrs.setdefault("peso_kg", None)
+            if any(campo in attrs for campo in ("volumen_litros", "cantidad", "producto_stock")):
+                raise serializers.ValidationError({"categoria": "Estos campos corresponden al inventario por unidades."})
+        # Una sola regla: la categoría «Preparaciones propias» define la preparación.
+        attrs["es_preparacion"] = categoria == "preparaciones"
+        if attrs["es_preparacion"]:
+            # No guarda existencia: se descuentan los ingredientes de su receta.
+            attrs["peso_kg"] = None
+        if categoria == "salsas_liquidas" and attrs.get("nombre"):
+            attrs["nombre"] = nombre_salsa_liquida(attrs["nombre"])
+        return attrs
 
     class Meta:
         model = Inventario
@@ -86,10 +348,22 @@ class InventarioSerializer(serializers.ModelSerializer):
             "id",
             "nombre",
             "peso_kg",
+            "categoria",
+            "unidad_peso",
+            "volumen_litros",
+            "sabor_extra",
+            "cantidad",
+            "producto_stock",
+            "unidad_minimo",
+            "minimo_kg",
+            "minimo_cantidad",
+            "estado_stock",
+            "es_preparacion",
+            "componentes_preparacion",
             "notas",
             "ultima_actualizacion",
         )
-        read_only_fields = ("ultima_actualizacion",)
+        read_only_fields = ("ultima_actualizacion", "componentes_preparacion", "es_preparacion", "estado_stock")
     def validate_nombre(self, value):
         nombre = value.strip()
         if not nombre:
@@ -97,12 +371,46 @@ class InventarioSerializer(serializers.ModelSerializer):
                 "El nombre del insumo no puede estar vacío."
             )
         return nombre
-class ProductoSerializer(serializers.ModelSerializer):
+class OpcionesRecetaSerializer(serializers.ModelSerializer):
+    ingredientes_opcionales = serializers.SerializerMethodField()
+
+    def get_ingredientes_opcionales(self, producto):
+        return [
+            {"clave": f"insumo:{item.insumo_id}", "nombre": item.insumo.nombre}
+            for item in producto.ingredientes_receta.all()
+            if item.componente == "opcional"
+        ]
+
+
+class ProductoSerializer(OpcionesRecetaSerializer):
+    extra_insumo = serializers.PrimaryKeyRelatedField(
+        queryset=Inventario.objects.filter(Q(es_insumo=True) | Q(peso_kg__isnull=False)), required=False, allow_null=True,
+    )
+    extra_peso_kg = serializers.DecimalField(
+        max_digits=10, decimal_places=3, min_value=Decimal("0.001"), required=False, allow_null=True,
+    )
+    promo_grupos = GrupoPromocionSerializer(many=True, required=False, max_length=20)
     promo_dias = serializers.ListField(
         child=serializers.IntegerField(min_value=0, max_value=6), required=False
     )
     promo_desde = serializers.TimeField(format="%H:%M", required=False, allow_null=True)
     promo_hasta = serializers.TimeField(format="%H:%M", required=False, allow_null=True)
+    inventario = serializers.SerializerMethodField()
+    nombre_fijo = serializers.SerializerMethodField()
+
+    def get_inventario(self, producto):
+        return estado_inventario_producto(producto)
+
+    def get_nombre_fijo(self, producto):
+        from .armables import es_producto_del_sistema
+        return es_producto_del_sistema(producto)
+
+    def create(self, validated_data):
+        # Un producto nuevo que se descuenta por receta queda inactivo hasta tener receta.
+        producto = SimpleNamespace(nombre=validated_data.get("nombre", ""), categoria=validated_data.get("categoria"))
+        if validated_data.get("estado", Producto.Estado.ACTIVO) == Producto.Estado.ACTIVO and necesita_receta(producto):
+            validated_data["estado"] = Producto.Estado.INACTIVO
+        return super().create(validated_data)
 
     class Meta:
         model = Producto
@@ -113,29 +421,75 @@ class ProductoSerializer(serializers.ModelSerializer):
             "precio",
             "categoria",
             "codigo_barras",
+            "ingredientes_opcionales",
+            "extra_insumo",
+            "extra_peso_kg",
             "imagen",
             "promo_dias",
             "promo_desde",
             "promo_hasta",
             "promo_fin",
+            "promo_grupos",
             "estado",
+            "inventario",
+            "nombre_fijo",
             "creado_en",
             "actualizado_en",
         )
         read_only_fields = ("creado_en", "actualizado_en")
     def validate(self, attrs):
+        from .armables import es_producto_del_sistema
+        instancia = self.instance
+        if instancia and es_producto_del_sistema(instancia) and (
+            attrs.get("nombre", instancia.nombre).strip() != instancia.nombre.strip()
+            or attrs.get("categoria", instancia.categoria) != instancia.categoria
+        ):
+            raise serializers.ValidationError({"nombre": (
+                f"«{instancia.nombre}» no se puede renombrar ni cambiar de categoría: el sistema lo usa por su "
+                "nombre para descontar el inventario. Puedes cambiar su precio, foto o descripción, o desactivarlo."
+            )})
+        if instancia and attrs.get("estado") == Producto.Estado.ACTIVO and instancia.estado != Producto.Estado.ACTIVO:
+            candidato = SimpleNamespace(nombre=attrs.get("nombre", instancia.nombre),
+                                        categoria=attrs.get("categoria", instancia.categoria))
+            if necesita_receta(candidato) and not instancia.ingredientes_receta.exists():
+                raise serializers.ValidationError({"estado": (
+                    "Agrega la receta antes de activar este producto, para que cada venta descuente el inventario."
+                )})
         categoria = attrs.get("categoria", getattr(self.instance, "categoria", None))
+        nombre = attrs.get("nombre", getattr(self.instance, "nombre", "")).strip().casefold()
+        por_peso = descuenta_por_porcion(categoria, nombre)
+        if por_peso:
+            insumo = attrs.get("extra_insumo", getattr(self.instance, "extra_insumo", None))
+            peso = attrs.get("extra_peso_kg", getattr(self.instance, "extra_peso_kg", None))
+            if peso is not None and insumo is None:
+                raise serializers.ValidationError({"extra_insumo": "Selecciona el insumo de la porción."})
+        elif self.instance and self.instance.extra_insumo_id:
+            attrs.update(extra_insumo=None, extra_peso_kg=None)
+        elif any(attrs.get(campo) is not None for campo in ("extra_insumo", "extra_peso_kg")):
+            raise serializers.ValidationError({"extra_insumo": "Este producto se configura con otro tipo de descuento."})
         if categoria == Producto.Categoria.PROMOCIONES:
+            if "promo_grupos" in attrs:
+                grupos = attrs["promo_grupos"]
+                ids = {pk for grupo in grupos for pk in grupo["productos"]}
+                permitidos = set(Producto.objects.filter(
+                    pk__in=ids, estado=Producto.Estado.ACTIVO,
+                ).exclude(categoria=Producto.Categoria.PROMOCIONES).values_list("pk", flat=True))
+                if ids != permitidos or (self.instance and self.instance.pk in ids):
+                    raise serializers.ValidationError({"promo_grupos": "Elige productos activos de la carta."})
+                if sum(grupo["cantidad"] for grupo in grupos) > 40 or any(
+                    len(set(grupo["productos"])) != len(grupo["productos"]) for grupo in grupos
+                ):
+                    raise serializers.ValidationError({"promo_grupos": "Usa hasta 40 unidades y evita repetir opciones en un grupo."})
             desde = attrs.get("promo_desde", getattr(self.instance, "promo_desde", None))
             hasta = attrs.get("promo_hasta", getattr(self.instance, "promo_hasta", None))
             if (desde is None) != (hasta is None) or (desde is not None and desde >= hasta):
                 raise serializers.ValidationError({
                     "promo_hasta": "Indica un inicio y un término posterior dentro del mismo día."
                 })
-        elif any(campo in attrs for campo in ("promo_dias", "promo_desde", "promo_hasta", "promo_fin")) or (
+        elif any(campo in attrs for campo in ("promo_dias", "promo_desde", "promo_hasta", "promo_fin", "promo_grupos")) or (
             self.instance and self.instance.categoria == Producto.Categoria.PROMOCIONES
         ):
-            attrs.update(promo_dias=[], promo_desde=None, promo_hasta=None, promo_fin=None)
+            attrs.update(promo_dias=[], promo_desde=None, promo_hasta=None, promo_fin=None, promo_grupos=[])
         return attrs
 
     def validate_imagen(self, value):
@@ -164,10 +518,11 @@ class ProductoSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("El precio debe ser mayor que 0.")
         return value
 class DetalleVentaSerializer(serializers.ModelSerializer):
+    seleccion_receta = SeleccionRecetaSerializer(required=False)
     producto_nombre = serializers.CharField(source="producto.nombre", read_only=True)
     class Meta:
         model = DetalleVenta
-        fields = ("id", "producto", "producto_nombre", "cantidad", "subtotal", "notas")
+        fields = ("id", "producto", "producto_nombre", "cantidad", "subtotal", "notas", "seleccion_receta")
         read_only_fields = ("id", "subtotal")
     def validate_cantidad(self, value):
         if value is None or value < 1:
@@ -224,6 +579,7 @@ class VentaSerializer(serializers.ModelSerializer):
             "cobro_delivery",
             "zona_delivery",
             "estado",
+            "anulacion_inventario",
             "notas",
             "detalles",
             "pagos",
@@ -233,6 +589,7 @@ class VentaSerializer(serializers.ModelSerializer):
             "id",
             "total",
             "estado",
+            "anulacion_inventario",
             "creado_en",
             "cajero",
             "cajero_id",
@@ -345,6 +702,7 @@ class VentaSerializer(serializers.ModelSerializer):
                 cantidad=cantidad,
                 subtotal=subtotal,
                 notas=item.get("notas") or "",
+                seleccion_receta=seleccion_para_venta(producto, item.get("seleccion_receta", {})),
             )
             total_detalles += subtotal
         cobro = validated_data.get("cobro_delivery") or Decimal("0.00")
@@ -376,6 +734,7 @@ class VentaSerializer(serializers.ModelSerializer):
                 metodo=metodo_pago_legacy,
                 monto=venta.total,
             )
+        descontar_inventario(venta)
         return venta
 class SyncVentaItemSerializer(serializers.Serializer):
     """
@@ -653,7 +1012,7 @@ class ZonaDeliveryPublicaSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
-class CartaProductoSerializer(serializers.ModelSerializer):
+class CartaProductoSerializer(OpcionesRecetaSerializer):
     """Catálogo público: solo campos necesarios para armar el pedido."""
     promo_desde = serializers.TimeField(format="%H:%M", read_only=True)
     promo_hasta = serializers.TimeField(format="%H:%M", read_only=True)
@@ -662,7 +1021,7 @@ class CartaProductoSerializer(serializers.ModelSerializer):
         model = Producto
         fields = (
             "id", "nombre", "descripcion", "precio", "categoria", "imagen",
-            "promo_dias", "promo_desde", "promo_hasta", "promo_fin",
+            "promo_dias", "promo_desde", "promo_hasta", "promo_fin", "ingredientes_opcionales", "promo_grupos",
         )
         read_only_fields = fields
 class DetallePedidoSerializer(serializers.ModelSerializer):
@@ -672,12 +1031,32 @@ class DetallePedidoSerializer(serializers.ModelSerializer):
         fields = ("id", "producto", "producto_nombre", "cantidad", "subtotal", "notas")
         read_only_fields = ("id", "subtotal", "producto_nombre")
 class DetallePedidoCreateSerializer(serializers.Serializer):
+    seleccion_receta = SeleccionRecetaSerializer(required=False)
     producto = serializers.PrimaryKeyRelatedField(queryset=Producto.objects.all())
     cantidad = serializers.IntegerField(min_value=1)
     notas = serializers.CharField(required=False, allow_blank=True, default="")
 class PedidoSerializer(serializers.ModelSerializer):
     detalles = DetallePedidoSerializer(many=True, read_only=True)
     venta_id = serializers.PrimaryKeyRelatedField(source="venta", read_only=True)
+    estado_display = serializers.CharField(source="get_estado_display", read_only=True)
+    por_aceptar = serializers.SerializerMethodField()
+    faltantes = serializers.SerializerMethodField()
+    aceptado_por_nombre = serializers.SerializerMethodField()
+
+    def get_por_aceptar(self, pedido):
+        return pedido.estado in Pedido.POR_ACEPTAR
+
+    def get_faltantes(self, pedido):
+        """Insumos que no alcanzan según la existencia actual (solo pedidos por aceptar)."""
+        if pedido.estado not in Pedido.POR_ACEPTAR:
+            return []
+        return faltantes_de(pedido)
+
+    def get_aceptado_por_nombre(self, pedido):
+        usuario = pedido.aceptado_por
+        if usuario is None:
+            return ""
+        return usuario.get_full_name() or usuario.username
     class Meta:
         model = Pedido
         fields = (
@@ -693,6 +1072,12 @@ class PedidoSerializer(serializers.ModelSerializer):
             "zona_descripcion",
             "total",
             "estado",
+            "estado_display",
+            "por_aceptar",
+            "faltantes",
+            "aceptado_por_nombre",
+            "aceptado_en",
+            "motivo_cancelacion",
             "metodo_pago",
             "buy_order",
             "authorization_code",
@@ -785,5 +1170,7 @@ class PedidoCreateSerializer(serializers.Serializer):
                 raise serializers.ValidationError(
                     {"detalles": f"La promoción «{producto.nombre}» ya no está vigente. Revisa el pedido."}
                 )
+        for item in attrs["detalles"]:
+            item["seleccion_receta"] = seleccion_para_venta(productos[item["producto"].pk], item.get("seleccion_receta", {}))
         attrs["_productos"] = productos
         return attrs

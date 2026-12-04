@@ -43,6 +43,7 @@ export async function syncPendingSales() {
         producto: d.producto,
         cantidad: d.cantidad,
         notas: d.notas || "",
+        seleccion_receta: d.seleccion_receta || {},
       })),
     }));
 

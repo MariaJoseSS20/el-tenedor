@@ -16,6 +16,7 @@ Reglas clave:
 
 """
 
+import secrets
 from datetime import time
 from decimal import Decimal
 
@@ -34,6 +35,11 @@ from django.utils import timezone
 
 
 
+
+
+def generar_codigo_seguimiento():
+    """Clave aleatoria para que el cliente consulte su pedido sin iniciar sesión."""
+    return secrets.token_urlsafe(16)
 
 
 class CustomUser(AbstractUser):
@@ -208,6 +214,13 @@ class Producto(models.Model):
     promo_desde = models.TimeField(null=True, blank=True)
     promo_hasta = models.TimeField(null=True, blank=True)
     promo_fin = models.DateField(null=True, blank=True)
+    promo_grupos = models.JSONField(default=list, blank=True)
+    extra_insumo = models.ForeignKey(
+        "Inventario", null=True, blank=True, on_delete=models.PROTECT,
+        related_name="extras_vinculados",
+    )
+    extra_peso_kg = models.DecimalField(max_digits=10, decimal_places=3, null=True, blank=True)
+    eliminado = models.BooleanField(default=False)
 
     codigo_barras = models.CharField(
 
@@ -279,9 +292,39 @@ class Inventario(models.Model):
     help_text="Nombre del empaque.",
 )
 
-    cantidad = models.PositiveIntegerField(
-        default=0,
-        help_text="Cantidad de unidades disponibles.",
+    cantidad = models.IntegerField(
+        default=0, null=True, blank=True,
+        help_text="Saldo de unidades disponibles.",
+    )
+    producto_stock = models.OneToOneField(
+        Producto, null=True, blank=True, on_delete=models.SET_NULL,
+        related_name="inventario_por_unidad",
+    )
+
+    CATEGORIAS = (('pescados', 'Pescados y mariscos'), ('carnes', 'Carnes y aves'), ('vegetales', 'Verduras y frutas'), ('secos', 'Arroz, harinas y secos'), ('lacteos', 'Lácteos'), ('salsas', 'Condimentos por peso'), ('salsas_liquidas', 'Salsas líquidas'), ('algas', 'Algas y envolturas'), ('congelados', 'Congelados (comprados listos)'), ('preparaciones', 'Preparaciones propias'), ('bebestibles', 'Bebestibles'), ('otros', 'Otros'))
+    SABORES_EXTRA = [(sabor, sabor) for sabor in ("Unagui", "Soya", "Ajo", "Picante", "Teriyaki", "Acevichada", "Sriracha mayo")]
+    sabor_extra = models.CharField(max_length=24, choices=SABORES_EXTRA, null=True, blank=True, unique=True)
+    volumen_litros = models.DecimalField(max_digits=8, decimal_places=3, null=True, blank=True)
+    UNIDADES = (("g", "Gramos"), ("kg", "Kilogramos"))
+    categoria = models.CharField(max_length=16, choices=CATEGORIAS, default="otros")
+    unidad_peso = models.CharField(max_length=2, choices=UNIDADES, default="kg")
+    unidad_minimo = models.CharField(max_length=2, choices=UNIDADES, default="g")
+    minimo_cantidad = models.PositiveIntegerField(
+        null=True, blank=True,
+        help_text="Avisar cuando queden estas unidades o menos (bebestibles y salsas).",
+    )
+    minimo_kg = models.DecimalField(
+        max_digits=10, decimal_places=3, null=True, blank=True,
+        validators=[MinValueValidator(0)],
+    )
+
+    es_insumo = models.BooleanField(default=False)
+    es_preparacion = models.BooleanField(
+        default=False,
+        help_text=(
+            "Se marca solo cuando la categoría es «Preparaciones propias» (ej. Apanado Furay). "
+            "No guarda existencia: al venderse se descuentan los ingredientes de su receta."
+        ),
     )
 
     # Los registros anteriores conservan sus unidades originales.
@@ -303,6 +346,32 @@ class Inventario(models.Model):
         if self.peso_kg is None:
             return self.nombre
         return f"{self.nombre} — {self.peso_kg} kg"
+
+
+class IngredientePreparacion(models.Model):
+    """Receta de una preparación propia, expresada por cada 1 kg preparado."""
+
+    preparacion = models.ForeignKey(
+        Inventario, on_delete=models.CASCADE, related_name="componentes_preparacion",
+    )
+    insumo = models.ForeignKey(
+        Inventario, on_delete=models.PROTECT, related_name="usado_en_preparaciones",
+    )
+    peso_kg = models.DecimalField(
+        max_digits=10, decimal_places=3,
+        help_text="Kilos del insumo por cada 1 kg de preparación.",
+    )
+
+    class Meta:
+        verbose_name = "ingrediente de preparación"
+        verbose_name_plural = "ingredientes de preparación"
+        constraints = [
+            models.UniqueConstraint(fields=["preparacion", "insumo"], name="preparacion_insumo_unico"),
+            models.CheckConstraint(condition=models.Q(peso_kg__gt=0), name="preparacion_peso_positivo"),
+        ]
+
+    def __str__(self):
+        return f"{self.preparacion.nombre}: {self.peso_kg} kg de {self.insumo.nombre} por kg"
 
 
 class ZonaDelivery(models.Model):
@@ -451,10 +520,12 @@ class Venta(models.Model):
 
 
     class Estado(models.TextChoices):
-
         COMPLETADA = "completada", "Completada"
-
         ANULADA = "anulada", "Anulada"
+
+    class DestinoAnulacion(models.TextChoices):
+        MERMA = "merma", "Se preparó: merma"
+        DEVOLUCION = "devolucion", "No se preparó: devuelto al inventario"
 
 
 
@@ -499,13 +570,16 @@ class Venta(models.Model):
     )
 
     estado = models.CharField(
-
         max_length=20,
-
         choices=Estado.choices,
-
         default=Estado.COMPLETADA,
-
+    )
+    anulacion_inventario = models.CharField(
+        max_length=12,
+        choices=DestinoAnulacion.choices,
+        blank=True,
+        default="",
+        help_text="Qué se hizo con el inventario al anular: merma o devolución.",
     )
 
     notas = models.TextField(
@@ -558,6 +632,39 @@ class Venta(models.Model):
 
 
 
+class PorcionArmable(models.Model):
+    """Porción de un insumo para una opción del Arma tu Roll / Gohan o un topping.
+    Ej.: «roll:relleno:Salmón» → 60 g de salmón. Ver pos/armables.py."""
+
+    componente = models.CharField(max_length=100)
+    insumo = models.ForeignKey(Inventario, on_delete=models.PROTECT, related_name="porciones_armables")
+    peso_kg = models.DecimalField(max_digits=10, decimal_places=3)
+
+    class Meta:
+        verbose_name = "porción de Arma tu Roll / Gohan"
+        verbose_name_plural = "porciones de Arma tu Roll / Gohan"
+        constraints = [
+            models.UniqueConstraint(fields=["componente", "insumo"], name="porcion_componente_insumo_unico"),
+            models.CheckConstraint(condition=models.Q(peso_kg__gt=0), name="porcion_peso_positivo"),
+        ]
+
+    def __str__(self):
+        return f"{self.componente}: {self.insumo} {self.peso_kg} kg"
+
+
+class IngredienteReceta(models.Model):
+    producto = models.ForeignKey(Producto, on_delete=models.CASCADE, related_name="ingredientes_receta")
+    insumo = models.ForeignKey(Inventario, on_delete=models.PROTECT, related_name="recetas")
+    peso_kg = models.DecimalField(max_digits=10, decimal_places=3)
+    componente = models.CharField(max_length=100, blank=True, default="")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["producto", "insumo", "componente"], name="receta_insumo_componente_unico"),
+            models.CheckConstraint(condition=models.Q(peso_kg__gt=0), name="receta_peso_positivo"),
+        ]
+
+
 class DetalleVenta(models.Model):
 
     """Línea de producto dentro de una venta."""
@@ -597,6 +704,8 @@ class DetalleVenta(models.Model):
     )
 
 
+
+    seleccion_receta = models.JSONField(default=dict, blank=True)
 
     class Meta:
 
@@ -899,11 +1008,11 @@ class Gasto(models.Model):
 class Pedido(models.Model):
 
     """
-
     Pedido web del cliente.
 
-    Llega a cocina si Webpay autoriza el pago, o si el cliente elige pagar en tienda.
-
+    Nunca se acepta solo: queda "por aceptar" (pagado con Webpay o por pagar en
+    tienda) hasta que un Administrador lo acepta o lo cancela. Al aceptarlo se
+    descuenta el inventario, aunque quede en negativo.
     """
 
 
@@ -911,14 +1020,18 @@ class Pedido(models.Model):
     class Estado(models.TextChoices):
 
         ESPERANDO_PAGO = "esperando_pago", "Esperando pago"
-
-        PAGADO = "pagado", "Pagado"
-
-        EN_TIENDA = "en_tienda", "Pagar en tienda"
-
+        PAGADO = "pagado", "Pagado · por aceptar"
+        EN_TIENDA = "en_tienda", "Pagar en tienda · por aceptar"
+        ACEPTADO = "aceptado", "Aceptado"
         RECIBIDO = "recibido", "Recibido"
+        RECHAZADO = "rechazado", "Pago rechazado"
+        CANCELADO = "cancelado", "Cancelado por el local"
 
-        RECHAZADO = "rechazado", "Rechazado"
+    class MotivoCancelacion(models.TextChoices):
+        SIN_STOCK = "sin_stock", "Insuficiencia de stock"
+        OTRO = "otro", "Otro motivo"
+
+    POR_ACEPTAR = (Estado.PAGADO, Estado.EN_TIENDA)
 
 
 
@@ -997,18 +1110,37 @@ class Pedido(models.Model):
     authorization_code = models.CharField(max_length=64, blank=True, default="")
 
     venta = models.OneToOneField(
-
         Venta,
-
         on_delete=models.SET_NULL,
-
         null=True,
-
         blank=True,
-
         related_name="pedido_web",
-
     )
+    codigo_seguimiento = models.CharField(
+        max_length=32,
+        default=generar_codigo_seguimiento,
+        db_index=True,
+        help_text="Clave que permite al cliente consultar el estado de su pedido.",
+    )
+    aceptado_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="pedidos_aceptados",
+    )
+    aceptado_en = models.DateTimeField(null=True, blank=True)
+    motivo_cancelacion = models.CharField(
+        max_length=12, choices=MotivoCancelacion.choices, blank=True, default="",
+    )
+    cancelado_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="pedidos_cancelados",
+    )
+    cancelado_en = models.DateTimeField(null=True, blank=True)
 
     creado_en = models.DateTimeField(auto_now_add=True)
 
@@ -1067,6 +1199,8 @@ class DetallePedido(models.Model):
     notas = models.TextField(blank=True, default="")
 
 
+
+    seleccion_receta = models.JSONField(default=dict, blank=True)
 
     class Meta:
 
@@ -1178,3 +1312,67 @@ class TurnoCaja(models.Model):
 
     def __str__(self):
         return f"Turno {self.numero} — {self.fecha} ({self.get_estado_display()})"
+
+
+class MovimientoInventario(models.Model):
+    """
+    Cada cambio de existencia queda registrado: consumo por venta o pedido,
+    devolución al anular, merma y ajustes manuales. Permite devolver
+    exactamente lo descontado aunque la receta cambie después.
+    """
+
+    class Tipo(models.TextChoices):
+        CONSUMO = "consumo", "Consumo por venta"
+        DEVOLUCION = "devolucion", "Devolución por anulación"
+        MERMA = "merma", "Merma"
+        COMPRA = "compra", "Compra (se suma)"
+        AJUSTE = "ajuste", "Ajuste manual"
+
+    class MotivoMerma(models.TextChoices):
+        ANULACION = "anulacion", "Pedido o venta anulada ya preparada"
+        VENCIDO = "vencido", "Se echó a perder"
+        OTRO = "otro", "Otro motivo"
+
+    insumo = models.ForeignKey(
+        Inventario, on_delete=models.PROTECT, related_name="movimientos",
+    )
+    tipo = models.CharField(max_length=12, choices=Tipo.choices)
+    peso_kg = models.DecimalField(
+        max_digits=12, decimal_places=3, null=True, blank=True,
+        help_text="Kilos: negativo descuenta, positivo suma. En mermas, lo perdido.",
+    )
+    cantidad = models.IntegerField(
+        null=True, blank=True,
+        help_text="Unidades: negativo descuenta, positivo suma. En mermas, lo perdido.",
+    )
+    producto_nombre = models.CharField(max_length=150, blank=True, default="")
+    venta = models.ForeignKey(
+        Venta, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name="movimientos_inventario",
+    )
+    pedido = models.ForeignKey(
+        Pedido, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name="movimientos_inventario",
+    )
+    usuario = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True,
+        related_name="movimientos_inventario",
+    )
+    motivo_merma = models.CharField(
+        max_length=12, choices=MotivoMerma.choices, blank=True, default="",
+    )
+    resuelto = models.BooleanField(
+        default=False,
+        help_text="Consumo ya devuelto o pasado a merma (no se puede volver a anular).",
+    )
+    nota = models.CharField(max_length=255, blank=True, default="")
+    creado_en = models.DateTimeField(default=timezone.now, db_index=True)
+
+    class Meta:
+        ordering = ["-creado_en", "-id"]
+        verbose_name = "movimiento de inventario"
+        verbose_name_plural = "movimientos de inventario"
+
+    def __str__(self):
+        valor = f"{self.peso_kg} kg" if self.peso_kg is not None else f"{self.cantidad} u"
+        return f"{self.get_tipo_display()} · {self.insumo.nombre} · {valor}"
