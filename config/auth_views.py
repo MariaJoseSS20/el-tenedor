@@ -13,6 +13,11 @@ from rest_framework.views import APIView
 from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
+from config.auth_cookies import (
+    REFRESH_COOKIE_NAME,
+    clear_auth_cookies,
+    set_auth_cookies,
+)
 from pos.models import CustomUser
 from pos.serializers import CustomUserSerializer
 
@@ -26,9 +31,47 @@ class LoginRateThrottle(AnonRateThrottle):
 class ThrottledTokenObtainPairView(TokenObtainPairView):
     throttle_classes = [LoginRateThrottle]
 
+    def post(self, request, *args, **kwargs):
+        response = super().post(request, *args, **kwargs)
+        if response.status_code == status.HTTP_200_OK:
+            set_auth_cookies(
+                response,
+                response.data.get("access", ""),
+                response.data.get("refresh"),
+            )
+        return response
+
 
 class ThrottledTokenRefreshView(TokenRefreshView):
     throttle_classes = [LoginRateThrottle]
+
+    def post(self, request, *args, **kwargs):
+        data = request.data.copy() if hasattr(request.data, "copy") else dict(request.data)
+        if not data.get("refresh"):
+            cookie_refresh = request.COOKIES.get(REFRESH_COOKIE_NAME)
+            if cookie_refresh:
+                data["refresh"] = cookie_refresh
+        serializer = self.get_serializer(data=data)
+        serializer.is_valid(raise_exception=True)
+        response = Response(serializer.validated_data, status=status.HTTP_200_OK)
+        set_auth_cookies(
+            response,
+            serializer.validated_data.get("access", ""),
+            serializer.validated_data.get("refresh"),
+        )
+        return response
+
+
+class LogoutView(APIView):
+    """POST /api/logout/ — borra las cookies HttpOnly de sesión."""
+
+    permission_classes = [AllowAny]
+    authentication_classes = []
+
+    def post(self, request):
+        response = Response({"detail": "Sesión cerrada."}, status=status.HTTP_200_OK)
+        clear_auth_cookies(response)
+        return response
 
 
 class RegistroSerializer(serializers.Serializer):
@@ -95,7 +138,7 @@ class RegistroView(APIView):
         serializer.is_valid(raise_exception=True)
         user = serializer.save()
         refresh = RefreshToken.for_user(user)
-        return Response(
+        response = Response(
             {
                 "access": str(refresh.access_token),
                 "refresh": str(refresh),
@@ -103,3 +146,5 @@ class RegistroView(APIView):
             },
             status=status.HTTP_201_CREATED,
         )
+        set_auth_cookies(response, str(refresh.access_token), str(refresh))
+        return response

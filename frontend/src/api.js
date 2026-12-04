@@ -1,23 +1,17 @@
 const rawBase = import.meta.env.VITE_API_URL || "";
 const API_BASE = String(rawBase).replace(/\/$/, "");
 
-const TOKEN_KEY = "el_tenedor_tokens";
+// Clave legacy limpiada automáticamente: los JWT ahora viven en cookies HttpOnly.
+const LEGACY_TOKEN_KEY = "el_tenedor_tokens";
 const USER_KEY = "el_tenedor_user";
 
 export function getTokens() {
-  try {
-    return JSON.parse(localStorage.getItem(TOKEN_KEY) || "null");
-  } catch {
-    return null;
-  }
-}
-
-export function setTokens(tokens) {
-  localStorage.setItem(TOKEN_KEY, JSON.stringify(tokens));
+  // Mantiene compatibilidad con comprobaciones de sesión activa sin exponer tokens en localStorage.
+  return getCachedUser() ? { cookie: true } : null;
 }
 
 export function clearSession() {
-  localStorage.removeItem(TOKEN_KEY);
+  localStorage.removeItem(LEGACY_TOKEN_KEY);
   localStorage.removeItem(USER_KEY);
 }
 
@@ -30,26 +24,30 @@ export function getCachedUser() {
 }
 
 export function setCachedUser(user) {
+  localStorage.removeItem(LEGACY_TOKEN_KEY);
   localStorage.setItem(USER_KEY, JSON.stringify(user));
 }
 
 async function request(path, options = {}) {
-  const tokens = getTokens();
   const headers = {
     "Content-Type": "application/json",
     ...(options.headers || {}),
   };
-  if (tokens?.access) {
-    headers.Authorization = `Bearer ${tokens.access}`;
-  }
 
-  let res = await fetch(`${API_BASE}${path}`, { ...options, headers });
+  let res = await fetch(`${API_BASE}${path}`, {
+    ...options,
+    credentials: "include",
+    headers,
+  });
 
-  if (res.status === 401 && tokens?.refresh) {
-    const refreshed = await refreshAccess(tokens.refresh);
+  if (res.status === 401 && path !== "/api/token/" && path !== "/api/token/refresh/") {
+    const refreshed = await refreshAccess();
     if (refreshed) {
-      headers.Authorization = `Bearer ${refreshed.access}`;
-      res = await fetch(`${API_BASE}${path}`, { ...options, headers });
+      res = await fetch(`${API_BASE}${path}`, {
+        ...options,
+        credentials: "include",
+        headers,
+      });
     }
   }
 
@@ -114,35 +112,47 @@ async function fetchAllPages(path) {
   return all;
 }
 
-async function refreshAccess(refresh) {
+async function refreshAccess() {
   try {
     const res = await fetch(`${API_BASE}/api/token/refresh/`, {
       method: "POST",
+      credentials: "include",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ refresh }),
+      body: "{}",
     });
     if (!res.ok) {
       clearSession();
-      return null;
+      return false;
     }
-    const data = await res.json();
-    const next = { ...getTokens(), access: data.access };
-    setTokens(next);
-    return next;
+    return true;
   } catch {
-    return null;
+    return false;
   }
 }
 
 export async function login(username, password) {
-  const tokens = await request("/api/token/", {
+  await request("/api/token/", {
     method: "POST",
     body: JSON.stringify({ username, password }),
   });
-  setTokens(tokens);
   const user = await request("/api/me/");
   setCachedUser(user);
   return user;
+}
+
+export async function logout() {
+  try {
+    await fetch(`${API_BASE}/api/logout/`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+  } catch {
+    /* si no hay red igual limpiamos el caché local */
+  } finally {
+    clearSession();
+  }
 }
 
 export async function register({
@@ -160,7 +170,6 @@ export async function register({
       first_name,
     }),
   });
-  setTokens({ access: data.access, refresh: data.refresh });
   const user = data.user || (await request("/api/me/"));
   setCachedUser(user);
   return user;

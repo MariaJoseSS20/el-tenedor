@@ -15,7 +15,7 @@ Vista del usuario final:
 | POS (caja) | https://el-tenedor.mrjslvsnchz.workers.dev/ |
 | Pedidos del cliente | https://el-tenedor.mrjslvsnchz.workers.dev/pedir |
 
-La página está en Cloudflare. La API está en Azure.
+La página está en Cloudflare. La API está en Render.
 
 Repositorio: https://github.com/MariaJoseSS20/el-tenedor
 

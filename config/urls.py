@@ -6,6 +6,7 @@ from django.contrib import admin
 from django.urls import include, path
 
 from config.auth_views import (
+    LogoutView,
     RegistroView,
     ThrottledTokenObtainPairView,
     ThrottledTokenRefreshView,
@@ -20,6 +21,7 @@ def api_patterns():
             ThrottledTokenRefreshView.as_view(),
             name="token_refresh",
         ),
+        path("logout/", LogoutView.as_view(), name="logout"),
         path("registro/", RegistroView.as_view(), name="registro"),
         path("", include("pos.urls")),
     ]

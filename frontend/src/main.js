@@ -7,6 +7,7 @@ import {
   getCachedUser,
   getTokens,
   login,
+  logout,
   register,
   setCachedUser,
 } from "./api.js";
@@ -4811,9 +4812,9 @@ function render() {
 }
 
 function bindShell() {
-  document.getElementById("btn-logout")?.addEventListener("click", () => {
+  document.getElementById("btn-logout")?.addEventListener("click", async () => {
     if (!confirmarSalirDeInventario()) return;
-    clearSession();
+    await logout();
     state.user = null;
     state.authScreen = "login";
     state.cart = [];

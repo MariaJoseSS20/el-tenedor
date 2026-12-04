@@ -1551,6 +1551,42 @@ class HorarioPedidosTests(BaseAPITest):
 
 
 class RegistroYPaginacionTests(BaseAPITest):
+    def test_cookie_jwt_httponly_y_cabeceras_xss(self):
+        # 1. Login emite cookies HttpOnly (access y refresh)
+        r = self.client.post(
+            "/api/token/",
+            {"username": self.cajero.username, "password": "pass1234"},
+            format="json",
+        )
+        self.assertEqual(r.status_code, status.HTTP_200_OK)
+        self.assertIn("el_tenedor_access", r.cookies)
+        self.assertIn("el_tenedor_refresh", r.cookies)
+        self.assertTrue(r.cookies["el_tenedor_access"]["httponly"])
+        self.assertTrue(r.cookies["el_tenedor_refresh"]["httponly"])
+
+        # Cabeceras de seguridad XSS / clickjacking presentes
+        self.assertIn("Content-Security-Policy", r)
+        self.assertEqual(r["X-Content-Type-Options"], "nosniff")
+        self.assertEqual(r["X-Frame-Options"], "DENY")
+        self.assertEqual(r["Referrer-Policy"], "strict-origin-when-cross-origin")
+
+        # 2. /api/me/ autentica usando solo la cookie HttpOnly (sin cabecera Authorization)
+        self.client.credentials()
+        me = self.client.get("/api/me/")
+        self.assertEqual(me.status_code, status.HTTP_200_OK)
+        self.assertEqual(me.data["username"], self.cajero.username)
+
+        # 3. /api/token/refresh/ funciona leyendo la cookie HttpOnly de refresh
+        ref = self.client.post("/api/token/refresh/", {}, format="json")
+        self.assertEqual(ref.status_code, status.HTTP_200_OK)
+        self.assertIn("el_tenedor_access", ref.cookies)
+
+        # 4. /api/logout/ limpia las cookies de sesión
+        out = self.client.post("/api/logout/", {}, format="json")
+        self.assertEqual(out.status_code, status.HTTP_200_OK)
+        self.assertEqual(out.cookies["el_tenedor_access"].value, "")
+        self.assertEqual(out.cookies["el_tenedor_refresh"].value, "")
+
     def test_registro_crea_cajero_y_emite_jwt(self):
         r = self.client.post(
             "/api/registro/",
