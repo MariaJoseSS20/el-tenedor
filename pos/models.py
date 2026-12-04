@@ -569,6 +569,13 @@ class Venta(models.Model):
 
     )
 
+    descuento = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text="Descuento en pesos aplicado a la venta (monto exacto).",
+    )
+
     estado = models.CharField(
         max_length=20,
         choices=Estado.choices,
@@ -614,7 +621,7 @@ class Venta(models.Model):
 
     def recalcular_total(self):
 
-        """Suma subtotales de detalle + cobro delivery."""
+        """Suma subtotales de detalle + cobro delivery − descuento."""
 
         subtotal_detalles = sum(
 
@@ -624,7 +631,11 @@ class Venta(models.Model):
 
         )
 
-        self.total = subtotal_detalles + (self.cobro_delivery or Decimal("0.00"))
+        self.total = (
+            subtotal_detalles
+            + (self.cobro_delivery or Decimal("0.00"))
+            - (self.descuento or Decimal("0.00"))
+        )
 
         self.save(update_fields=["total"])
 

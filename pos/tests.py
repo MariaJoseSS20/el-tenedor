@@ -2771,3 +2771,21 @@ class ProductosNuevosTests(BaseAPITest):
         self.assertEqual(r.status_code, 200)
         self.assertTrue(r.data["inventario"]["descuenta"])
         self.assertIn("Lechuga ya no está en la descripción", r.data["inventario"]["aviso"])
+
+
+class DescuentoEInventarioTests(BaseAPITest):
+    """El descuento rebaja el precio, no los ingredientes: el inventario se descuenta completo."""
+
+    def test_venta_con_descuento_descuenta_insumos_completos(self):
+        arroz = Inventario.objects.create(nombre="Arroz", peso_kg="1.000", es_insumo=True)
+        IngredienteReceta.objects.create(producto=self.producto, insumo=arroz, peso_kg="0.150")
+        self.auth(self.admin)
+        r = self.client.post("/api/ventas/", {
+            "metodo_pago": "efectivo", "tipo_entrega": "retiro", "cobro_delivery": "0", "descuento": "1500",
+            "detalles": [{"producto": self.producto.pk, "cantidad": 2}],
+            "pagos": [{"metodo": "efectivo", "monto": "8500"}],
+        }, format="json")
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertEqual(Decimal(r.data["total"]), Decimal("8500.00"))
+        arroz.refresh_from_db()
+        self.assertEqual(arroz.peso_kg, Decimal("0.700"))
