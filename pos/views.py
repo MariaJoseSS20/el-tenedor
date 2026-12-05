@@ -46,6 +46,7 @@ from .models import (
     HorarioPedidosWeb,
     Inventario,
     MovimientoInventario,
+    PagoVenta,
     Pedido,
     Producto,
     TurnoCaja,
@@ -359,11 +360,15 @@ def recalcular_caja_si_existe(fecha_hora):
 
     caja.total_egresos = totales["total_egresos"]
 
+    caja.total_gastos = resumen_gastos_dia(fecha)["total"]
+
     caja.save(
 
         update_fields=[
 
             "total_egresos",
+
+            "total_gastos",
 
             "total_efectivo",
 
@@ -381,6 +386,17 @@ def recalcular_caja_si_existe(fecha_hora):
 
     )
 
+    return caja
+
+
+def recalcular_gastos_caja_si_existe(fecha):
+    """Si hay cierre para `fecha`, actualiza su total_gastos."""
+    try:
+        caja = CajaDiaria.objects.get(fecha=fecha)
+    except CajaDiaria.DoesNotExist:
+        return None
+    caja.total_gastos = resumen_gastos_dia(fecha)["total"]
+    caja.save(update_fields=["total_gastos"])
     return caja
 
 
@@ -698,7 +714,7 @@ class InventarioViewSet(viewsets.ModelViewSet):
     @transaction.atomic
     def compra(self, request, pk=None):
         """Registrar compra: suma lo que llegó. Body: {"peso_kg": "2.500"} o {"cantidad": 24}."""
-        insumo = self.get_object()
+        insumo = Inventario.objects.select_for_update().get(pk=self.get_object().pk)
         datos = MovimientoManualSerializer(data=request.data)
         datos.is_valid(raise_exception=True)
         registrar_compra(
@@ -714,7 +730,7 @@ class InventarioViewSet(viewsets.ModelViewSet):
     @transaction.atomic
     def merma(self, request, pk=None):
         """Registrar merma: resta lo que se perdió. Body: {"peso_kg"|"cantidad", "motivo": "vencido"|"otro", "nota"}."""
-        insumo = self.get_object()
+        insumo = Inventario.objects.select_for_update().get(pk=self.get_object().pk)
         datos = MovimientoManualSerializer(data=request.data)
         datos.is_valid(raise_exception=True)
         registrar_merma_manual(
@@ -1067,7 +1083,11 @@ class SyncVentasView(APIView):
 
                 with transaction.atomic():
 
-                    cobro = item.get("cobro_delivery") or Decimal("0.00")
+                    zona = item.get("zona_delivery")
+                    if item["tipo_entrega"] == Venta.TipoEntrega.DELIVERY and zona is not None:
+                        cobro = zona.precio
+                    else:
+                        cobro = item.get("cobro_delivery") or Decimal("0.00")
 
                     validar_entrega_y_cobro(item["tipo_entrega"], cobro)
 
@@ -1138,6 +1158,14 @@ class SyncVentasView(APIView):
                                 "detalles": f"La promoción «{producto.nombre}» no estaba vigente al registrar la venta."
                             })
 
+                    pagos_data = item.get("pagos")
+                    metodo_pago_legacy = item.get("metodo_pago")
+                    metodo_venta = (
+                        VentaSerializer._metodo_legacy_desde_pagos(pagos_data)
+                        if pagos_data
+                        else metodo_pago_legacy
+                    )
+
                     venta = Venta.objects.create(
 
                         client_uuid=item["client_uuid"],
@@ -1146,7 +1174,7 @@ class SyncVentasView(APIView):
 
                         fecha_hora=fecha,
 
-                        metodo_pago=item["metodo_pago"],
+                        metodo_pago=metodo_venta,
 
                         tipo_entrega=item["tipo_entrega"],
 
@@ -1195,11 +1223,39 @@ class SyncVentasView(APIView):
 
                     descuento = validar_descuento(item.get("descuento"), total_detalles)
 
-                    venta.total = total_detalles + cobro - descuento
+                    venta.total = (total_detalles + cobro - descuento).quantize(Decimal("0.01"))
 
                     venta.save(update_fields=["total"])
 
+                    if pagos_data:
+                        total_pagos = sum(
+                            (pago["monto"] for pago in pagos_data),
+                            Decimal("0.00"),
+                        ).quantize(Decimal("0.01"))
+                        if total_pagos != venta.total:
+                            raise serializers.ValidationError(
+                                {
+                                    "pagos": (
+                                        f"La suma de los pagos ({total_pagos}) debe coincidir "
+                                        f"con el total de la venta ({venta.total})."
+                                    )
+                                }
+                            )
+                        for pago in pagos_data:
+                            PagoVenta.objects.create(venta=venta, **pago)
+                    elif metodo_pago_legacy in (
+                        Venta.MetodoPago.EFECTIVO,
+                        Venta.MetodoPago.TRANSFERENCIA,
+                        Venta.MetodoPago.WEBPAY,
+                    ):
+                        PagoVenta.objects.create(
+                            venta=venta,
+                            metodo=metodo_pago_legacy,
+                            monto=venta.total,
+                        )
+
                     descontar_inventario(venta)
+                    recalcular_turnos_en(fecha)
 
                     creadas.append(
 
@@ -1473,10 +1529,17 @@ class EgresoViewSet(
             )
 
         monto = serializer.validated_data["monto"]
+        hoy = timezone.localtime(ahora).date()
         with transaction.atomic():
-            disponible = _totales_caja_para_fecha(timezone.localtime(ahora).date())[
-                "efectivo_en_caja"
-            ]
+            # Bloquea el turno abierto del día (si existe) para serializar egresos concurrentes
+            # y sumar su fondo inicial al efectivo físicamente disponible en caja.
+            turno_abierto = (
+                TurnoCaja.objects.select_for_update()
+                .filter(fecha=hoy, estado=TurnoCaja.Estado.ABIERTO)
+                .first()
+            )
+            fondo_inicial = turno_abierto.fondo_inicial if turno_abierto else Decimal("0.00")
+            disponible = _totales_caja_para_fecha(hoy)["efectivo_en_caja"] + fondo_inicial
             if monto > disponible:
                 return Response(
                     {
@@ -1597,7 +1660,8 @@ class GastoViewSet(
         return qs
 
     def perform_create(self, serializer):
-        serializer.save(usuario=self.request.user)
+        gasto = serializer.save(usuario=self.request.user)
+        recalcular_gastos_caja_si_existe(gasto.fecha)
 
     def partial_update(self, request, *args, **kwargs):
         """Anulación (solo Administrador). Body: {"estado": "anulado"}."""
@@ -1614,6 +1678,7 @@ class GastoViewSet(
             )
         gasto.estado = Gasto.Estado.ANULADO
         gasto.save(update_fields=["estado"])
+        recalcular_gastos_caja_si_existe(gasto.fecha)
         return Response(self.get_serializer(gasto).data)
 
     def update(self, request, *args, **kwargs):
@@ -2086,6 +2151,19 @@ class PedidoViewSet(
         "venta", "zona_delivery"
     )
 
+    def initialize_request(self, request, *args, **kwargs):
+        # Fija self.action antes de get_authenticators() para que create/estado
+        # no intenten autenticar cookies JWT vencidas en el navegador del cliente.
+        if hasattr(self, "action_map"):
+            self.action = self.action_map.get(request.method.lower())
+        return super().initialize_request(request, *args, **kwargs)
+
+    def get_authenticators(self):
+        # Endpoints públicos: una cookie JWT vencida en el navegador no debe bloquear al cliente.
+        if getattr(self, "action", None) in ("create", "estado"):
+            return []
+        return super().get_authenticators()
+
     def get_permissions(self):
         if self.action in ("create", "estado"):
             return [AllowAny()]
@@ -2234,8 +2312,9 @@ class PedidoViewSet(
         return Response(PedidoSerializer(pedido).data)
 
     @action(detail=True, methods=["post"], url_path="recibir")
+    @transaction.atomic
     def recibir(self, request, pk=None):
-        pedido = self.get_object()
+        pedido = Pedido.objects.select_for_update().get(pk=self.get_object().pk)
         if pedido.estado != Pedido.Estado.ACEPTADO:
             return Response(
                 {"detail": "Solo se pueden marcar como recibidos los pedidos aceptados por el Administrador."},

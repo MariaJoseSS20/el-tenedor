@@ -394,17 +394,17 @@ class TurnoCajaViewSet(
 
     @action(detail=True, methods=["post"], url_path="cerrar")
     def cerrar(self, request, pk=None):
-        turno = self.get_object()
-        if turno.estado != TurnoCaja.Estado.ABIERTO:
-            return Response(
-                {"detail": "El turno ya está cerrado."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
         entrada = CierreTurnoSerializer(data=request.data)
         entrada.is_valid(raise_exception=True)
 
         ahora = timezone.now()
         with transaction.atomic():
+            turno = TurnoCaja.objects.select_for_update().get(pk=self.get_object().pk)
+            if turno.estado != TurnoCaja.Estado.ABIERTO:
+                return Response(
+                    {"detail": "El turno ya está cerrado."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
             turno.cerrado_en = ahora
             turno.usuario_cierre = request.user
             turno.estado = TurnoCaja.Estado.CERRADO

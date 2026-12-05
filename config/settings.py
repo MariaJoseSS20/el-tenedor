@@ -241,6 +241,10 @@ EMAIL_BACKEND = "django.core.mail.backends.console.EmailBackend"
 # Usuarios demo en seed_menu (solo local o primer deploy explícito).
 SEED_DEMO_USERS = env_bool("SEED_DEMO_USERS", DEBUG)
 
+# Registro público de cajeros: habilitado solo en desarrollo local por defecto.
+# En producción queda restringido al Administrador salvo que se active explícitamente.
+ALLOW_PUBLIC_REGISTRATION = env_bool("ALLOW_PUBLIC_REGISTRATION", DEBUG)
+
 # Webpay / Transbank (integración por defecto; producción con WEBPAY_ENV=production).
 WEBPAY_ENV = os.environ.get("WEBPAY_ENV", "integration").strip().lower()
 WEBPAY_COMMERCE_CODE = os.environ.get("WEBPAY_COMMERCE_CODE", "").strip()

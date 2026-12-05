@@ -36,8 +36,10 @@ export async function syncPendingSales() {
       client_uuid: s.client_uuid,
       fecha_hora: s.fecha_hora,
       metodo_pago: s.metodo_pago,
+      ...(Array.isArray(s.pagos) && s.pagos.length ? { pagos: s.pagos } : {}),
       tipo_entrega: s.tipo_entrega,
       cobro_delivery: s.cobro_delivery,
+      ...(s.zona_delivery != null ? { zona_delivery: s.zona_delivery } : {}),
       descuento: s.descuento || "0",
       notas: s.notas || "",
       detalles: s.detalles.map((d) => ({

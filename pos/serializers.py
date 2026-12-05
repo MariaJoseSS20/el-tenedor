@@ -769,13 +769,19 @@ class SyncVentaItemSerializer(serializers.Serializer):
     """
     client_uuid = serializers.UUIDField(required=True)
     fecha_hora = serializers.DateTimeField(required=False, allow_null=True)
-    metodo_pago = serializers.ChoiceField(choices=Venta.MetodoPago.choices)
+    metodo_pago = serializers.ChoiceField(choices=Venta.MetodoPago.choices, required=False)
+    pagos = PagoVentaSerializer(many=True, required=False)
     tipo_entrega = serializers.ChoiceField(choices=Venta.TipoEntrega.choices)
     cobro_delivery = serializers.DecimalField(
         max_digits=10,
         decimal_places=2,
         required=False,
         default=Decimal("0.00"),
+    )
+    zona_delivery = serializers.PrimaryKeyRelatedField(
+        queryset=ZonaDelivery.objects.all(),
+        required=False,
+        allow_null=True,
     )
     descuento = serializers.DecimalField(
         max_digits=10,
@@ -786,10 +792,23 @@ class SyncVentaItemSerializer(serializers.Serializer):
     )
     notas = serializers.CharField(required=False, allow_blank=True, default="")
     detalles = DetalleVentaSerializer(many=True)
+
     def validate_detalles(self, value):
         if not value:
             raise serializers.ValidationError("Cada venta debe incluir al menos un detalle.")
         return value
+
+    def validate_pagos(self, value):
+        if not value:
+            raise serializers.ValidationError("La lista de pagos no puede estar vacía.")
+        return value
+
+    def validate(self, attrs):
+        if not attrs.get("pagos") and not attrs.get("metodo_pago"):
+            raise serializers.ValidationError(
+                {"pagos": "Indique al menos un pago o método de pago para la venta."}
+            )
+        return attrs
 class SyncVentasSerializer(serializers.Serializer):
     """
     Payload de POST /api/sync-ventas/

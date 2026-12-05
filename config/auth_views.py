@@ -3,6 +3,7 @@ Vistas JWT con throttling estricto en login/refresh (anti fuerza bruta).
 Registro público crea solo cajeros (no se puede auto-asignar administrador).
 """
 
+from django.conf import settings
 from django.contrib.auth.password_validation import validate_password
 from django.db import IntegrityError
 from rest_framework import serializers, status
@@ -14,6 +15,7 @@ from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
 from config.auth_cookies import (
+    CookieJWTAuthentication,
     REFRESH_COOKIE_NAME,
     clear_auth_cookies,
     set_auth_cookies,
@@ -125,15 +127,33 @@ class RegistroSerializer(serializers.Serializer):
 
 class RegistroView(APIView):
     """
-    POST /api/registro/ — alta pública de cajero + emisión de JWT.
-    Cumple login/registro de la pauta sin permitir auto-escalada a admin.
+    POST /api/registro/ — alta de cajero + emisión de JWT.
+    En desarrollo local (`ALLOW_PUBLIC_REGISTRATION=True`) admite registro público.
+    En producción queda restringido al Administrador para evitar altas no autorizadas.
     """
 
     permission_classes = [AllowAny]
     throttle_classes = [LoginRateThrottle]
-    authentication_classes = []
+    authentication_classes = [CookieJWTAuthentication]
+
+    def get_authenticators(self):
+        if getattr(settings, "ALLOW_PUBLIC_REGISTRATION", False):
+            return []
+        return super().get_authenticators()
 
     def post(self, request):
+        if not getattr(settings, "ALLOW_PUBLIC_REGISTRATION", False):
+            user_req = getattr(request, "user", None)
+            if not (
+                user_req
+                and user_req.is_authenticated
+                and getattr(user_req, "es_administrador", False)
+            ):
+                return Response(
+                    {"detail": "El registro público está deshabilitado. Solo el Administrador puede crear usuarios."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
         serializer = RegistroSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         user = serializer.save()
@@ -146,5 +166,7 @@ class RegistroView(APIView):
             },
             status=status.HTTP_201_CREATED,
         )
-        set_auth_cookies(response, str(refresh.access_token), str(refresh))
+        # Solo sobreescribe cookies de sesión cuando es autoregistro público.
+        if getattr(settings, "ALLOW_PUBLIC_REGISTRATION", False):
+            set_auth_cookies(response, str(refresh.access_token), str(refresh))
         return response

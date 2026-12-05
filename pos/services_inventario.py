@@ -353,6 +353,12 @@ def resolver_anulacion(movimientos, destino, usuario, nota=""):
             tipo=MovimientoInventario.Tipo.CONSUMO, resuelto=False,
         )
     )
+    if not consumos:
+        return []
+    if destino not in Venta.DestinoAnulacion.values:
+        raise ValidationError(
+            {"destino": "Indica si el producto se preparó (merma) o si se devuelve al inventario."}
+        )
     nuevo_tipo = (
         MovimientoInventario.Tipo.DEVOLUCION
         if destino == Venta.DestinoAnulacion.DEVOLUCION

@@ -34,11 +34,20 @@ class EsAdministrador(BasePermission):
 
 
 class EsCajeroOAdministrador(BasePermission):
-    """Cualquier usuario autenticado del POS (cajero o admin)."""
+    """Solo usuarios con rol Cajero o Administrador."""
+
+    message = "Solo cajero o administrador pueden realizar esta operación."
 
     def has_permission(self, request, view):
         user = request.user
-        return bool(user and user.is_authenticated)
+        return bool(
+            user
+            and user.is_authenticated
+            and (
+                getattr(user, "es_cajero", False)
+                or getattr(user, "es_administrador", False)
+            )
+        )
 
 
 class LecturaTodosEscrituraAdmin(BasePermission):
@@ -137,25 +146,27 @@ class PuedeLeerComanda(BasePermission):
 
 class PermisoEgresos(BasePermission):
     """
-    - Listar / ver / registrar egresos: cajero y administrador.
+    - Listar / ver / registrar egresos: solo cajero y administrador.
     - Anular (PUT/PATCH): solo administrador.
     """
 
-    message = "Solo el Administrador puede anular egresos."
+    message = "No tiene permiso para operar egresos de caja."
 
     def has_permission(self, request, view):
         user = request.user
         if not user or not user.is_authenticated:
             return False
-        if request.method in SAFE_METHODS or request.method == "POST":
+        if getattr(user, "es_administrador", False):
             return True
-        return getattr(user, "es_administrador", False)
+        if getattr(user, "es_cajero", False):
+            return request.method in SAFE_METHODS or request.method == "POST"
+        return False
 
     def has_object_permission(self, request, view, obj):
         user = request.user
         if getattr(user, "es_administrador", False):
             return True
-        if request.method in SAFE_METHODS:
+        if getattr(user, "es_cajero", False) and request.method in SAFE_METHODS:
             return obj.usuario_id == user.id
         return False
 
@@ -164,7 +175,7 @@ class PermisoGastos(BasePermission):
     """
     Costos y gastos (no afectan la caja).
 
-    - Registrar y ver los propios: cajero y administrador.
+    - Registrar y ver los propios: solo cajero y administrador.
     - Ver todos, resumen semanal y anular: solo administrador.
     """
 
@@ -176,6 +187,8 @@ class PermisoGastos(BasePermission):
             return False
         if getattr(user, "es_administrador", False):
             return True
+        if not getattr(user, "es_cajero", False):
+            return False
         if getattr(view, "action", None) in ("resumen", "resumen_semanal"):
             return False
         return request.method in SAFE_METHODS or request.method == "POST"
@@ -184,4 +197,8 @@ class PermisoGastos(BasePermission):
         user = request.user
         if getattr(user, "es_administrador", False):
             return True
-        return request.method in SAFE_METHODS and obj.usuario_id == user.id
+        return (
+            getattr(user, "es_cajero", False)
+            and request.method in SAFE_METHODS
+            and obj.usuario_id == user.id
+        )
