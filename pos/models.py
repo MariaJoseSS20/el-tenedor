@@ -621,6 +621,11 @@ class Venta(models.Model):
 
         verbose_name_plural = "ventas"
 
+        indexes = [
+            models.Index(fields=["fecha_hora"], name="venta_fecha_hora_idx"),
+            models.Index(fields=["estado", "fecha_hora"], name="venta_estado_fecha_idx"),
+        ]
+
 
 
     def __str__(self):
@@ -947,6 +952,10 @@ class Egreso(models.Model):
         ordering = ["-fecha_hora"]
         verbose_name = "egreso"
         verbose_name_plural = "egresos"
+        indexes = [
+            models.Index(fields=["fecha_hora"], name="egreso_fecha_hora_idx"),
+            models.Index(fields=["estado", "fecha_hora"], name="egreso_estado_fecha_idx"),
+        ]
 
     def __str__(self):
         return f"Egreso #{self.pk} — {self.monto} ({self.get_estado_display()})"
@@ -1021,6 +1030,9 @@ class Gasto(models.Model):
         ordering = ["-fecha", "-creado_en"]
         verbose_name = "costo o gasto"
         verbose_name_plural = "costos y gastos"
+        indexes = [
+            models.Index(fields=["fecha", "estado"], name="gasto_fecha_estado_idx"),
+        ]
 
     def __str__(self):
         return f"{self.get_tipo_display()} #{self.pk} — {self.monto} ({self.fecha})"
@@ -1177,6 +1189,10 @@ class Pedido(models.Model):
 
         verbose_name_plural = "pedidos web"
 
+        indexes = [
+            models.Index(fields=["estado", "creado_en"], name="pedido_estado_creado_idx"),
+        ]
+
 
 
     def __str__(self):
@@ -1329,6 +1345,10 @@ class TurnoCaja(models.Model):
                 condition=models.Q(estado="abierto"),
                 name="un_solo_turno_abierto",
             ),
+        ]
+        indexes = [
+            models.Index(fields=["estado"], name="turno_estado_idx"),
+            models.Index(fields=["fecha", "estado"], name="turno_fecha_estado_idx"),
         ]
 
     def __str__(self):

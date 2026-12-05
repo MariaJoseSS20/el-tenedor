@@ -12,6 +12,7 @@ Las ventas no se borran: solo se anulan (auditoría de caja).
 
 """
 
+from datetime import datetime, time, timedelta
 from decimal import Decimal
 
 from django.conf import settings
@@ -152,6 +153,14 @@ def _suma_metodo(ventas_qs, metodo):
 
 
 
+def _rango_dia_local(fecha):
+    """Devuelve [inicio, fin) aware para una fecha local (aprovecha índices B-tree)."""
+    tz = timezone.get_current_timezone()
+    inicio = timezone.make_aware(datetime.combine(fecha, time.min), tz)
+    fin = inicio + timedelta(days=1)
+    return inicio, fin
+
+
 def _totales_caja_para_fecha(fecha):
 
     """
@@ -164,11 +173,15 @@ def _totales_caja_para_fecha(fecha):
 
     """
 
+    inicio_dia, fin_dia = _rango_dia_local(fecha)
+
     ventas = (
 
         Venta.objects.filter(
 
-            fecha_hora__date=fecha,
+            fecha_hora__gte=inicio_dia,
+
+            fecha_hora__lt=fin_dia,
 
             estado=Venta.Estado.COMPLETADA,
 
@@ -289,7 +302,8 @@ def _totales_caja_para_fecha(fecha):
 
 
     egresos = Egreso.objects.filter(
-        fecha_hora__date=fecha,
+        fecha_hora__gte=inicio_dia,
+        fecha_hora__lt=fin_dia,
         estado=Egreso.Estado.ACTIVO,
     ).select_related("usuario")
     total_egresos = egresos.aggregate(t=Sum("monto"))["t"] or Decimal("0.00")
@@ -314,7 +328,7 @@ def _totales_caja_para_fecha(fecha):
 
         "egresos": detalle_egresos,
 
-        "cantidad_ventas": ventas.count(),
+        "cantidad_ventas": len(movimientos),
 
         "ventas": ventas,
 
@@ -492,6 +506,15 @@ class ProductoViewSet(viewsets.ModelViewSet):
     permission_classes = [LecturaTodosEscrituraAdmin]
 
     pagination_class = CartaPagination
+
+    def get_serializer_context(self):
+        ctx = super().get_serializer_context()
+        ctx["productos_con_stock"] = set(
+            Inventario.objects.filter(producto_stock_id__isnull=False).values_list(
+                "producto_stock_id", flat=True
+            )
+        )
+        return ctx
 
     def get_queryset(self):
 
@@ -776,9 +799,11 @@ class InventarioViewSet(viewsets.ModelViewSet):
             desde = request.query_params.get("desde")
             hasta = request.query_params.get("hasta")
             if desde:
-                qs = qs.filter(creado_en__date__gte=date.fromisoformat(desde))
+                inicio_desde, _ = _rango_dia_local(date.fromisoformat(desde))
+                qs = qs.filter(creado_en__gte=inicio_desde)
             if hasta:
-                qs = qs.filter(creado_en__date__lte=date.fromisoformat(hasta))
+                _, fin_hasta = _rango_dia_local(date.fromisoformat(hasta))
+                qs = qs.filter(creado_en__lt=fin_hasta)
         except ValueError as exc:
             raise serializers.ValidationError({"detail": "Usa fechas con formato AAAA-MM-DD."}) from exc
         return Response(MovimientoInventarioSerializer(qs[:500], many=True).data)
@@ -842,7 +867,7 @@ class VentaViewSet(
 
     queryset = Venta.objects.select_related("cajero").prefetch_related(
 
-        "detalles__producto"
+        "detalles__producto", "pagos"
 
     )
 
@@ -1510,7 +1535,8 @@ class EgresoViewSet(
             from datetime import date
 
             try:
-                qs = qs.filter(fecha_hora__date=date.fromisoformat(fecha_str))
+                inicio_f, fin_f = _rango_dia_local(date.fromisoformat(fecha_str))
+                qs = qs.filter(fecha_hora__gte=inicio_f, fecha_hora__lt=fin_f)
             except ValueError as exc:
                 raise serializers.ValidationError(
                     {"detail": "Formato de fecha inválido. Use YYYY-MM-DD."}
@@ -1817,11 +1843,32 @@ class ReporteDiarioView(APIView):
 
             return Response(exc.detail, status=status.HTTP_400_BAD_REQUEST)
 
-        ventas_dia = Venta.objects.filter(fecha_hora__date=fecha)
+        inicio_dia, fin_dia = _rango_dia_local(fecha)
+
+        ventas_dia = Venta.objects.filter(
+            fecha_hora__gte=inicio_dia, fecha_hora__lt=fin_dia
+        )
 
         completadas = ventas_dia.filter(estado=Venta.Estado.COMPLETADA)
 
-        anuladas = ventas_dia.filter(estado=Venta.Estado.ANULADA)
+        conteos = ventas_dia.aggregate(
+            completadas=Count("id", filter=Q(estado=Venta.Estado.COMPLETADA)),
+            anuladas=Count("id", filter=Q(estado=Venta.Estado.ANULADA)),
+            retiro=Count(
+                "id",
+                filter=Q(
+                    estado=Venta.Estado.COMPLETADA,
+                    tipo_entrega=Venta.TipoEntrega.RETIRO,
+                ),
+            ),
+            delivery=Count(
+                "id",
+                filter=Q(
+                    estado=Venta.Estado.COMPLETADA,
+                    tipo_entrega=Venta.TipoEntrega.DELIVERY,
+                ),
+            ),
+        )
 
         por_producto = list(
 
@@ -1877,17 +1924,9 @@ class ReporteDiarioView(APIView):
 
         por_entrega = {
 
-            "retiro": completadas.filter(
+            "retiro": conteos["retiro"],
 
-                tipo_entrega=Venta.TipoEntrega.RETIRO
-
-            ).count(),
-
-            "delivery": completadas.filter(
-
-                tipo_entrega=Venta.TipoEntrega.DELIVERY
-
-            ).count(),
+            "delivery": conteos["delivery"],
 
         }
 
@@ -1897,9 +1936,9 @@ class ReporteDiarioView(APIView):
 
                 "fecha": fecha,
 
-                "cantidad_ventas": completadas.count(),
+                "cantidad_ventas": conteos["completadas"],
 
-                "cantidad_anuladas": anuladas.count(),
+                "cantidad_anuladas": conteos["anuladas"],
 
                 "total_efectivo": str(total_efectivo),
 

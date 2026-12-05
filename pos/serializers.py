@@ -242,7 +242,7 @@ def necesita_receta(producto):
     return not descuenta_por_porcion(producto.categoria, producto.nombre)
 
 
-def estado_inventario_producto(producto):
+def estado_inventario_producto(producto, productos_con_stock=None):
     """
     Cómo descuenta inventario un producto y si le falta algo.
     Devuelve {"descuenta": bool, "aviso": str}. «descuenta» es False cuando una
@@ -253,7 +253,11 @@ def estado_inventario_producto(producto):
     avisos = []
     descuenta = True
     if producto.categoria in {Producto.Categoria.BEBESTIBLES, Producto.Categoria.SALSA_SHAWARMA}:
-        if not Inventario.objects.filter(producto_stock=producto).exists():
+        if productos_con_stock is not None:
+            tiene_stock = producto.pk in productos_con_stock
+        else:
+            tiene_stock = Inventario.objects.filter(producto_stock=producto).exists()
+        if not tiene_stock:
             descuenta = False
             avisos.append("Sin vincular en Inventario")
     if descuenta_por_porcion(producto.categoria, producto.nombre) and not (
@@ -416,7 +420,10 @@ class ProductoSerializer(OpcionesRecetaSerializer):
     nombre_fijo = serializers.SerializerMethodField()
 
     def get_inventario(self, producto):
-        return estado_inventario_producto(producto)
+        return estado_inventario_producto(
+            producto,
+            productos_con_stock=self.context.get("productos_con_stock"),
+        )
 
     def get_nombre_fijo(self, producto):
         from .armables import es_producto_del_sistema
