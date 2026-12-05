@@ -6,10 +6,11 @@ import uuid
 from datetime import timedelta
 from decimal import Decimal
 
+from django.core.management import call_command
 from django.utils import timezone
 from rest_framework import status
 
-from .models import CajaDiaria, Gasto, PagoVenta, TurnoCaja, Venta, ZonaDelivery
+from .models import CajaDiaria, Gasto, PagoVenta, Producto, TurnoCaja, Venta, ZonaDelivery
 from .tests import BaseAPITest
 
 
@@ -161,3 +162,20 @@ class IntegridadCajaYSyncTests(BaseAPITest):
             format="json",
         )
         self.assertEqual(exceso.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_seed_menu_if_empty_no_sobrescribe_cambios_de_la_duena(self):
+        self.producto.precio = Decimal("9990.00")
+        self.producto.save(update_fields=["precio"])
+        nuevo = Producto.objects.create(
+            nombre="Promo Especial Dueña",
+            precio=Decimal("12990.00"),
+            categoria=Producto.Categoria.PROMOCIONES,
+            estado=Producto.Estado.ACTIVO,
+        )
+
+        call_command("seed_menu", if_empty=True)
+
+        self.producto.refresh_from_db()
+        nuevo.refresh_from_db()
+        self.assertEqual(self.producto.precio, Decimal("9990.00"))
+        self.assertEqual(nuevo.estado, Producto.Estado.ACTIVO)

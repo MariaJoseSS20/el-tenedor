@@ -118,9 +118,20 @@ class Command(BaseCommand):
             action="store_true",
             help="Crea usuarios demo aunque SEED_DEMO_USERS esté desactivado.",
         )
+        parser.add_argument(
+            "--if-empty",
+            action="store_true",
+            help="Solo carga el menú inicial si todavía no existen productos en la base de datos.",
+        )
 
     @transaction.atomic
     def handle(self, *args, **options):
+        if options["if_empty"] and Producto.objects.exists():
+            self.stdout.write("Catálogo ya existente: se omite seed_menu (--if-empty).")
+            self._asegurar_zonas_delivery()
+            self._asegurar_usuarios_demo(force=options["with_demo_users"])
+            return
+
         if options["reset"]:
             Producto.objects.all().delete()
             self.stdout.write(self.style.WARNING("Catálogo de productos eliminado."))
