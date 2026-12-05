@@ -334,16 +334,49 @@ function toast(msg, isError = false) {
   state.toast = { msg, isError };
   const existing = document.getElementById("pos-toast");
   existing?.remove();
+
   const el = document.createElement("div");
   el.id = "pos-toast";
-  el.className = `toast ${isError ? "error" : ""}`;
-  el.textContent = msg;
+  el.className = `toast ${isError ? "error" : "success"}`;
+  el.setAttribute("role", isError ? "alert" : "status");
+  el.setAttribute("aria-live", isError ? "assertive" : "polite");
+
+  const icon = document.createElement("span");
+  icon.className = "toast-icon";
+  icon.setAttribute("aria-hidden", "true");
+  icon.innerHTML = isError
+    ? `<svg viewBox="0 0 20 20" width="16" height="16" fill="none"><path d="M10 6v4.5M10 13.8h.01" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>`
+    : `<svg viewBox="0 0 20 20" width="16" height="16" fill="none"><path d="M5 10.4l3.2 3.2L15 6.8" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+
+  const text = document.createElement("span");
+  text.className = "toast-msg";
+  text.textContent = msg;
+
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "toast-close";
+  closeBtn.setAttribute("aria-label", "Cerrar aviso");
+  closeBtn.textContent = "×";
+
+  const bar = document.createElement("span");
+  bar.className = "toast-progress";
+  bar.setAttribute("aria-hidden", "true");
+
+  const dismiss = () => {
+    clearTimeout(toastTimer);
+    if (!el.isConnected || el.classList.contains("is-leaving")) return;
+    el.classList.add("is-leaving");
+    setTimeout(() => {
+      el.remove();
+      if (state.toast?.msg === msg) state.toast = null;
+    }, 200);
+  };
+  closeBtn.addEventListener("click", dismiss);
+
+  el.append(icon, text, closeBtn, bar);
   document.body.appendChild(el);
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => {
-    el.remove();
-    state.toast = null;
-  }, 3200);
+  toastTimer = setTimeout(dismiss, 3400);
 }
 
 /** Valor de los productos del carrito, sin delivery ni descuento. */

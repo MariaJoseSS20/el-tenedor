@@ -156,16 +156,36 @@ function showToast(msg, isError = false) {
   state.toast = { msg, isError };
   const existing = document.getElementById("pedir-toast");
   existing?.remove();
+
   const el = document.createElement("div");
   el.id = "pedir-toast";
-  el.className = `pedir-toast ${isError ? "is-error" : ""}`;
-  el.textContent = msg;
+  el.className = `pedir-toast ${isError ? "is-error" : "is-success"}`;
+  el.setAttribute("role", isError ? "alert" : "status");
+  el.setAttribute("aria-live", isError ? "assertive" : "polite");
+
+  const icon = document.createElement("span");
+  icon.className = "pedir-toast-icon";
+  icon.setAttribute("aria-hidden", "true");
+  icon.innerHTML = isError
+    ? `<svg viewBox="0 0 20 20" width="14" height="14" fill="none"><path d="M10 6v4.5M10 13.8h.01" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>`
+    : `<svg viewBox="0 0 20 20" width="14" height="14" fill="none"><path d="M5 10.4l3.2 3.2L15 6.8" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+
+  const text = document.createElement("span");
+  text.className = "pedir-toast-msg";
+  text.textContent = msg;
+
+  el.append(icon, text);
   document.body.appendChild(el);
+
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
-    el.remove();
-    state.toast = null;
-  }, 2800);
+    if (!el.isConnected) return;
+    el.classList.add("is-leaving");
+    setTimeout(() => {
+      el.remove();
+      if (state.toast?.msg === msg) state.toast = null;
+    }, 200);
+  }, 2900);
 }
 
 function idSalsaExtra() {
@@ -260,7 +280,7 @@ function mensajeErrorPublico(res, data, text) {
       : "Hay muchas solicitudes seguidas. Espera un momento y pulsa Reintentar.";
   }
   if (typeof data?.detail === "string" && data.detail) return data.detail;
-  return text || `No se pudo conectar (error ${res.status}).`;
+  return text || "No pudimos conectar con el local. Revisa tu internet e intenta nuevamente.";
 }
 
 async function publicGet(path) {
@@ -412,19 +432,19 @@ function redirigirWebpay(url, token) {
 
 function validarCheckout() {
   const errors = {};
-  if (state.nombre.trim().length < 2) errors.nombre = "Indica tu nombre";
+  if (state.nombre.trim().length < 2) errors.nombre = "Escribe tu nombre";
   if (state.telefono.trim().replace(/\D/g, "").length < 8) {
-    errors.telefono = "Teléfono inválido";
+    errors.telefono = "Ingresa un número válido (ej: +56 9 1234 5678)";
   }
   if (state.tipo_entrega === "delivery" && !state.direccion.trim()) {
-    errors.direccion = "Indica la dirección";
+    errors.direccion = "Ingresa tu dirección (calle y número)";
   }
   if (state.tipo_entrega === "delivery" && !zonaSeleccionada()) {
     errors.zona = zonasActivas().length
-      ? "Elige la zona de delivery"
-      : "Delivery no está disponible ahora";
+      ? "Selecciona tu zona de delivery"
+      : "El delivery no está disponible en este momento";
   }
-  if (!state.cart.length) errors.cart = "Agrega al menos un producto";
+  if (!state.cart.length) errors.cart = "Agrega al menos un producto antes de pedir";
   state.fieldErrors = errors;
   return Object.keys(errors).length === 0;
 }
@@ -466,7 +486,10 @@ async function pagar(metodo) {
     render();
     const first = Object.keys(state.fieldErrors)[0];
     if (first && first !== "cart") document.getElementById(first)?.focus();
-    showToast(state.fieldErrors.cart || "Completa los datos del pedido", true);
+    showToast(
+      state.fieldErrors.cart || "Faltan datos por completar — revisa los campos en rojo",
+      true
+    );
     return;
   }
 
@@ -476,7 +499,7 @@ async function pagar(metodo) {
       const zonas = await publicGet("/api/zonas-delivery/publicas/");
       state.zonas = Array.isArray(zonas) ? zonas : [];
     } catch (e) {
-      showToast(e.message || "No se pudieron cargar las zonas de delivery", true);
+      showToast(e.message || "No pudimos cargar las zonas de delivery. Intenta de nuevo.", true);
       return;
     }
     const vigente = state.zonas.find((z) => String(z.id) === String(state.zonaId));
@@ -484,7 +507,7 @@ async function pagar(metodo) {
       state.zonaId = null;
       state.cartOpen = true;
       render();
-      showToast("Esa zona ya no está. Elige otra.", true);
+      showToast("Esta zona de delivery ya no está disponible. Elige otra opción.", true);
       return;
     }
     aplicarZona(vigente.id);
@@ -492,7 +515,7 @@ async function pagar(metodo) {
       state.cartOpen = true;
       render();
       showToast(
-        `El delivery ahora es ${money(vigente.precio)}. Revisa el total y paga de nuevo.`,
+        `El valor del delivery cambió a ${money(vigente.precio)}. Revisa el total y confirma nuevamente.`,
         true
       );
       return;
@@ -552,7 +575,7 @@ function setCantidad(index, delta) {
 function abrirRollModal() {
   const envOpts = envolturasDisponibles(state.productos);
   if (!envOpts.length) {
-    showToast("Falta cargar Arma tu Roll. Ejecuta seed_menu.", true);
+    showToast("Arma tu Roll no está disponible en este momento. Elige otro plato.", true);
     return;
   }
   state.rollConfig = {
@@ -628,7 +651,7 @@ function syncRollModalUI() {
 function abrirGohanModal() {
   const p = productoGohan(state.productos);
   if (!p) {
-    showToast("Falta el producto Gohan. Ejecuta seed_menu.", true);
+    showToast("Arma tu Gohan no está disponible en este momento. Elige otro plato.", true);
     return;
   }
   state.gohanConfig = { ...emptyGohanConfig(), producto: p };
@@ -1815,7 +1838,7 @@ function bind() {
       Boolean(document.getElementById("add-palta")?.checked);
     const salsas = m.salsas ? salsasSeleccionadasRoll(m.salsas) : [];
     if (salsas.length > 0 && !idSalsaExtra()) {
-      showToast("Falta el producto «Salsa extra» en la carta.", true);
+      showToast("Las salsas extra no están disponibles por ahora.", true);
       return;
     }
     const precio =
@@ -1842,11 +1865,12 @@ function bind() {
       salsas,
       extrasSalsaRoll: salsas.length,
     });
+    const nombreAgregado = m.producto.nombre + (conPalta ? " + palta" : "");
     state.addModal = null;
     state.cartOpen = true;
     state.fieldErrors = {};
     render({ preserveScroll: true });
-    showToast("Agregado al pedido");
+    showToast(`¡${nombreAgregado} agregado a tu pedido!`);
   });
 
   document.getElementById("btn-cerrar-shawarma")?.addEventListener("click", (e) => {
@@ -1917,11 +1941,11 @@ function bind() {
     const ings = cfg.ings.filter((i) => i.incluido).map((i) => i.nombre);
     const salsas = cfg.salsas.map((opcion) => opcion.nombre);
     if (cfg.eligeProteina && !cfg.proteina) {
-      showToast("Elige proteína", true);
+      showToast("Elige tu proteína favorita para continuar", true);
       return;
     }
     if (!salsas.length) {
-      showToast("Elige al menos una salsa", true);
+      showToast("Elige al menos una salsa para continuar", true);
       return;
     }
     const cant = cfg.cantidad || 1;
@@ -1946,11 +1970,12 @@ function bind() {
       seleccion_receta: seleccionRecetaShawarma(cfg),
       masa: cfg.masa || MASA_DEFAULT,
     });
+    const nombreShawarma = cfg.producto.nombre;
     state.shawarmaConfig = null;
     state.cartOpen = true;
     state.fieldErrors = {};
     render({ preserveScroll: true });
-    showToast("Agregado al pedido");
+    showToast(`¡${nombreShawarma} agregado a tu pedido!`);
   });
 
   document.getElementById("btn-cerrar-roll")?.addEventListener("click", (e) => {
@@ -2028,16 +2053,16 @@ function bind() {
     e.preventDefault();
     const cfg = state.rollConfig;
     if (!cfg || !rollConfigCompleta(cfg)) {
-      showToast("Elige envoltura, relleno y acompañamiento", true);
+      showToast("Completa tu roll: elige envoltura, relleno y acompañamiento", true);
       return;
     }
     const { envSel, tops, salsas, unit } = rollModalSnapshot(cfg);
     if (!envSel) {
-      showToast("Falta la envoltura en la carta. Ejecuta seed_menu.", true);
+      showToast("Esta envoltura no está disponible por ahora. Elige otra.", true);
       return;
     }
     if (salsas.length > 0 && !idSalsaExtra()) {
-      showToast("Falta el producto «Salsa extra» en la carta.", true);
+      showToast("Las salsas extra no están disponibles por ahora.", true);
       return;
     }
     const cant = cfg.cantidad || 1;
@@ -2071,7 +2096,7 @@ function bind() {
     state.cartOpen = true;
     state.fieldErrors = {};
     render({ preserveScroll: true });
-    showToast("Agregado al pedido");
+    showToast("¡Tu roll fue agregado al pedido!");
   });
 
   document.getElementById("btn-cerrar-gohan")?.addEventListener("click", (e) => {
@@ -2143,16 +2168,16 @@ function bind() {
     e.preventDefault();
     const cfg = state.gohanConfig;
     if (!cfg || !gohanConfigCompleta(cfg)) {
-      showToast("Elige espolvoreado, proteína y 2 vegetales", true);
+      showToast("Completa tu gohan: elige espolvoreado, proteína y 2 vegetales", true);
       return;
     }
     const { p, furay, precioFuray, unit } = gohanModalSnapshot(cfg);
     if (!p) {
-      showToast("Falta el producto Gohan. Ejecuta seed_menu.", true);
+      showToast("Arma tu Gohan no está disponible por ahora. Elige otro plato.", true);
       return;
     }
     if (cfg.furay && !furay) {
-      showToast(`Falta el producto «${NOMBRE_FURAY}».`, true);
+      showToast("La opción Furay no está disponible en este momento.", true);
       return;
     }
     const cant = cfg.cantidad || 1;
@@ -2174,7 +2199,7 @@ function bind() {
     state.cartOpen = true;
     state.fieldErrors = {};
     render({ preserveScroll: true });
-    showToast("Agregado al pedido");
+    showToast("¡Tu gohan fue agregado al pedido!");
   });
 }
 

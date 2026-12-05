@@ -1463,22 +1463,111 @@ select {
 
 .toast {
   position: fixed;
-  right: 18px;
-  bottom: 18px;
+  right: 20px;
+  bottom: 20px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 260px;
+  max-width: min(92vw, 420px);
   background: var(--white);
-  border: 3px solid var(--navy);
+  border: 1px solid #dfe3ee;
+  border-left: 5px solid #168a45;
   color: var(--navy);
-  padding: 12px 16px;
-  border-radius: 6px;
-  box-shadow: var(--shadow-hard-sm);
+  padding: 13px 14px 16px 14px;
+  border-radius: 12px;
+  box-shadow: 0 12px 30px rgba(22, 27, 69, 0.16), 0 2px 6px rgba(22, 27, 69, 0.08);
   z-index: 80; /* por encima de .pedido-overlay (60) */
   font-weight: 700;
-  animation: rise 0.25s ease;
+  font-size: 0.94rem;
+  line-height: 1.35;
+  overflow: hidden;
+  animation: toast-in 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+.toast.is-leaving {
+  opacity: 0;
+  transform: translateY(8px) scale(0.98);
+}
+
+.toast-icon {
+  flex: 0 0 30px;
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: #e8f8ee;
+  color: #168a45;
+}
+
+.toast-msg {
+  flex: 1 1 auto;
+  word-break: break-word;
+}
+
+.toast-close {
+  flex: 0 0 auto;
+  background: transparent;
+  border: 0;
+  color: #8a94a6;
+  font-size: 1.25rem;
+  line-height: 1;
+  padding: 2px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.toast-close:hover {
+  background: #f2f4f8;
+  color: var(--navy);
+}
+
+.toast-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  background: #168a45;
+  transform-origin: left center;
+  animation: toast-timer 3.4s linear forwards;
 }
 
 .toast.error {
-  border-color: var(--red);
+  border-left-color: var(--red);
+  color: var(--navy);
+}
+
+.toast.error .toast-icon {
+  background: #feecec;
   color: var(--red);
+}
+
+.toast.error .toast-progress {
+  background: var(--red);
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes toast-timer {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
 }
 
 @keyframes rise {
@@ -2752,24 +2841,93 @@ select {
 
 .pedir-toast {
   position: fixed;
-  left: 50%;
-  bottom: 88px;
-  transform: translateX(-50%);
-  z-index: 100;
-  background: var(--navy);
-  color: #fff;
-  padding: 13px 20px;
-  border-radius: 999px;
+  top: 16px;
+  right: 16px;
+  z-index: 999;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  background: #ecfdf5;
+  border: 1.5px solid #86efac;
+  color: #14532d;
+  padding: 11px 18px 11px 12px;
+  border-radius: 16px;
   font-weight: 700;
-  font-size: 0.9rem;
-  box-shadow: 0 12px 28px rgba(26, 26, 75, 0.25);
-  animation: pedir-fade-up 0.25s ease;
-  max-width: min(90vw, 360px);
-  text-align: center;
+  font-size: 0.92rem;
+  line-height: 1.3;
+  box-shadow: 0 10px 24px rgba(20, 83, 45, 0.14), 0 2px 6px rgba(0, 0, 0, 0.05);
+  animation: pedir-toast-in 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: opacity 0.2s ease, transform 0.2s ease;
+  max-width: min(92vw, 390px);
+}
+
+.pedir-toast.is-leaving {
+  opacity: 0;
+  transform: translateY(-8px);
+}
+
+.pedir-toast-icon {
+  flex: 0 0 26px;
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: #168a45;
+  color: #fff;
+}
+
+.pedir-toast-msg {
+  flex: 1 1 auto;
 }
 
 .pedir-toast.is-error {
+  background: #fef2f2;
+  border-color: #fca5a5;
+  color: #991b1b;
+  box-shadow: 0 10px 24px rgba(153, 27, 27, 0.14), 0 2px 6px rgba(0, 0, 0, 0.05);
+}
+
+.pedir-toast.is-error .pedir-toast-icon {
   background: var(--red);
+  color: #fff;
+}
+
+@keyframes pedir-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(-10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (max-width: 640px) {
+  .pedir-toast {
+    left: 50%;
+    right: auto;
+    transform: translateX(-50%);
+    animation: pedir-toast-in-mobile 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .pedir-toast.is-leaving {
+    opacity: 0;
+    transform: translateX(-50%) translateY(-8px);
+  }
+}
+
+@keyframes pedir-toast-in-mobile {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(-10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
 }
 
 @keyframes pedir-fade-up {
