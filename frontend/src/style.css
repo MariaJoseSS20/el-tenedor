@@ -1111,23 +1111,17 @@ select {
   cursor: pointer;
 }
 
-/* Modal pedido */
+/* Modal pedido (siempre centrado en cualquier tamaño de pantalla) */
 .pedido-overlay {
   position: fixed;
   inset: 0;
   z-index: 60;
   background: rgba(18, 18, 58, 0.55);
   display: grid;
-  place-items: end center;
+  place-items: center;
   padding: 12px;
   padding-bottom: max(12px, env(safe-area-inset-bottom, 0px));
   animation: fadeIn 0.18s ease;
-}
-
-@media (min-width: 961px) {
-  .pedido-overlay {
-    place-items: center;
-  }
 }
 
 .zona-overlay {
