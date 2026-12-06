@@ -23,7 +23,7 @@ from .services_inventario import (
     resolver_anulacion,
 )
 from .models import CustomUser, DetallePedido, DetalleVenta, Pedido, Venta
-from .serializers import USUARIO_PEDIDOS_WEB, dia_ya_cerrado
+from .domain import USUARIO_PEDIDOS_WEB, dia_ya_cerrado
 from . import webpay
 
 
