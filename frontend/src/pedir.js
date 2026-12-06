@@ -19,43 +19,51 @@ import {
 import { esTabla, rollsDeTabla } from "./tablas.js";
 import { promocionVigente, promocionesVencidas } from "./promociones.js";
 import {
-  ACOMP_QUESO,
   PRECIO_SALSA_EXTRA_ROLL,
-  RELLENOS_ROLL,
   SALSAS_ROLL,
-  VEGETALES_ROLL,
   emptySalsasRollState,
-  emptyToppingsState,
   envolturasDisponibles,
   esProductoOcultoRoll,
   labelRollArmado,
   seleccionRecetaRoll,
-  precioUnitarioRoll,
   rollConfigCompleta,
   salsasSeleccionadasRoll,
   tarjetaArmaTuRoll,
-  toppingsDisponibles,
-  toppingsSeleccionados,
 } from "./rolls.js";
 import {
-  ESPOLVOREADOS_GOHAN,
   NOMBRE_FURAY,
-  PROTEINAS_GOHAN,
-  VEGETALES_GOHAN,
   emptyGohanConfig,
   esGohan,
   esProductoOcultoGohan,
   gohanConfigCompleta,
   labelGohanArmado,
   seleccionRecetaGohan,
-  precioUnitarioGohan,
-  productoFuray,
   productoGohan,
 } from "./gohan.js";
+import { money, precioModalHeader } from "./shared/format.js";
+import {
+  CATEGORIAS_CARTA as CATEGORIAS,
+  PRECIO_PALTA_EXTRA,
+  cartItemsCount as calcularCartItemsCount,
+  cartSubtotal as calcularCartSubtotal,
+  idPaltaExtra as buscarIdPaltaExtra,
+  idSalsaExtra as buscarIdSalsaExtra,
+  zonaPorId,
+} from "./shared/catalogo.js";
+import {
+  createEmptyRollConfig,
+  renderRollOptionBlocks,
+  rollModalSnapshot as crearRollModalSnapshot,
+  syncRollChips,
+} from "./shared/modal-roll.js";
+import {
+  gohanModalSnapshot as crearGohanModalSnapshot,
+  renderGohanOptionBlocks,
+  syncGohanChips,
+} from "./shared/modal-gohan.js";
 
 const rawBase = import.meta.env.VITE_API_URL || "";
 const API_BASE = String(rawBase).replace(/\/$/, "");
-const PRECIO_PALTA_EXTRA = 1000;
 
 /** Extras que no se listan solos: se agregan al personalizar. */
 const OCULTOS_CARTA = new Set([
@@ -67,18 +75,6 @@ const OCULTOS_CARTA = new Set([
   "Topping teriyaki",
   "Topping sriracha mayo",
 ]);
-
-const CATEGORIAS = [
-  ["ceviches", "Ceviches"],
-  ["picoteo", "Para picar"],
-  ["papas", "Papas"],
-  ["shawarmas", "Shawarmas"],
-  ["promociones", "Promociones"],
-  ["tablas", "Tablas"],
-  ["rolls", "Arma tu Roll"],
-  ["gohan", "Arma tu Gohan"],
-  ["bebestibles", "Bebestibles"],
-];
 
 const CAT_LABEL = Object.fromEntries(CATEGORIAS);
 
@@ -138,20 +134,6 @@ function pedidosAbiertos() {
 
 let toastTimer = null;
 
-function money(n) {
-  return new Intl.NumberFormat("es-CL", {
-    style: "currency",
-    currency: "CLP",
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 0,
-  }).format(Math.round(Number(n) || 0));
-}
-
-/** Precio arriba del modal: solo unidad; el total va en el botón. */
-function precioModalHeader(unit, extra = "") {
-  return `${money(unit)}${extra}`;
-}
-
 function showToast(msg, isError = false) {
   state.toast = { msg, isError };
   const existing = document.getElementById("pedir-toast");
@@ -189,15 +171,15 @@ function showToast(msg, isError = false) {
 }
 
 function idSalsaExtra() {
-  return state.productos.find((p) => p.nombre === "Salsa extra")?.id || null;
+  return buscarIdSalsaExtra(state.productos);
 }
 
 function idPaltaExtra() {
-  return state.productos.find((p) => p.nombre === "Palta extra")?.id || null;
+  return buscarIdPaltaExtra(state.productos);
 }
 
 function cartSubtotal() {
-  return state.cart.reduce((a, l) => a + Number(l.precio) * Number(l.cantidad), 0);
+  return calcularCartSubtotal(state.cart);
 }
 
 function zonasActivas() {
@@ -205,11 +187,11 @@ function zonasActivas() {
 }
 
 function zonaSeleccionada() {
-  return zonasActivas().find((z) => String(z.id) === String(state.zonaId)) || null;
+  return zonaPorId(zonasActivas(), state.zonaId);
 }
 
 function aplicarZona(id) {
-  const zona = zonasActivas().find((z) => String(z.id) === String(id));
+  const zona = zonaPorId(zonasActivas(), id);
   state.zonaId = zona ? zona.id : null;
   return zona;
 }
@@ -224,7 +206,7 @@ function cartTotal() {
 }
 
 function cartItemsCount() {
-  return state.cart.reduce((a, l) => a + Number(l.cantidad), 0);
+  return calcularCartItemsCount(state.cart);
 }
 
 function productosVisibles() {
@@ -578,15 +560,7 @@ function abrirRollModal() {
     showToast("Arma tu Roll no está disponible en este momento. Elige otro plato.", true);
     return;
   }
-  state.rollConfig = {
-    envoltura: null,
-    relleno: null,
-    acompanamientoTipo: null,
-    vegetal: null,
-    toppings: emptyToppingsState(),
-    salsas: emptySalsasRollState(),
-    cantidad: 1,
-  };
+  state.rollConfig = createEmptyRollConfig();
   state.shawarmaConfig = null;
   state.gohanConfig = null;
   state.addModal = null;
@@ -594,17 +568,7 @@ function abrirRollModal() {
 }
 
 function rollModalSnapshot(cfg) {
-  const envOpts = envolturasDisponibles(state.productos);
-  const topOpts = toppingsDisponibles(state.productos);
-  const envSel = envOpts.find((e) => e.env === cfg.envoltura) || null;
-  const tops = toppingsSeleccionados(cfg.toppings, topOpts);
-  const salsas = salsasSeleccionadasRoll(cfg.salsas);
-  const unit = precioUnitarioRoll({
-    precioEnvoltura: envSel?.precio || 0,
-    toppings: tops,
-    salsas,
-  });
-  return { envOpts, topOpts, envSel, tops, salsas, unit, cant: cfg.cantidad || 1 };
+  return crearRollModalSnapshot(cfg, state.productos);
 }
 
 function syncRollModalUI() {
@@ -625,27 +589,7 @@ function syncRollModalUI() {
     btn.disabled = !rollConfigCompleta(cfg);
     btn.textContent = `Agregar · ${money(unit * cant)}`;
   }
-  document.querySelectorAll("[data-roll-env]").forEach((el) => {
-    el.classList.toggle("is-on", el.dataset.rollEnv === cfg.envoltura);
-  });
-  document.querySelectorAll("[data-roll-relleno]").forEach((el) => {
-    el.classList.toggle("is-on", el.dataset.rollRelleno === cfg.relleno);
-  });
-  document.querySelectorAll("[data-roll-acomp]").forEach((el) => {
-    const tipo = el.dataset.rollAcomp;
-    const on =
-      (tipo === "queso" && cfg.acompanamientoTipo === "queso") ||
-      (tipo === "vegetal" &&
-        cfg.acompanamientoTipo === "vegetal" &&
-        cfg.vegetal === el.dataset.rollVegetal);
-    el.classList.toggle("is-on", on);
-  });
-  document.querySelectorAll("[data-roll-topping]").forEach((el) => {
-    el.classList.toggle("is-on", Boolean(cfg.toppings[el.dataset.rollTopping]));
-  });
-  document.querySelectorAll("[data-roll-salsa]").forEach((el) => {
-    el.classList.toggle("is-on", Boolean(cfg.salsas[el.dataset.rollSalsa]));
-  });
+  syncRollChips(cfg);
 }
 
 function abrirGohanModal() {
@@ -662,11 +606,7 @@ function abrirGohanModal() {
 }
 
 function gohanModalSnapshot(cfg) {
-  const p = cfg.producto || productoGohan(state.productos);
-  const furay = productoFuray(state.productos);
-  const precioFuray = furay ? Number(furay.precio) || 0 : 0;
-  const unit = precioUnitarioGohan(p?.precio, cfg.furay, precioFuray);
-  return { p, furay, precioFuray, unit, cant: cfg.cantidad || 1 };
+  return crearGohanModalSnapshot(cfg, state.productos);
 }
 
 function syncGohanModalUI() {
@@ -687,21 +627,7 @@ function syncGohanModalUI() {
     btn.disabled = !gohanConfigCompleta(cfg);
     btn.textContent = `Agregar · ${money(unit * cant)}`;
   }
-  document.querySelectorAll("[data-gohan-espol]").forEach((el) => {
-    el.classList.toggle("is-on", el.dataset.gohanEspol === cfg.espolvoreado);
-  });
-  document.querySelectorAll("[data-gohan-proteina]").forEach((el) => {
-    el.classList.toggle("is-on", el.dataset.gohanProteina === cfg.proteina);
-  });
-  document.getElementById("btn-gohan-furay")?.classList.toggle("is-on", Boolean(cfg.furay));
-  document.querySelectorAll("[data-gohan-veg]").forEach((el) => {
-    el.classList.toggle("is-on", (cfg.vegetales || []).includes(el.dataset.gohanVeg));
-  });
-  const vegHint = document.getElementById("gohan-veg-hint");
-  if (vegHint) {
-    const n = (cfg.vegetales || []).length;
-    vegHint.textContent = n ? ` · ${n}/2` : "";
-  }
+  syncGohanChips(cfg);
   if (!cfg.vegError) clearGohanVegError();
 }
 
@@ -1289,7 +1215,8 @@ function renderShawarmaModal() {
 function renderRollModal() {
   const cfg = state.rollConfig;
   if (!cfg) return "";
-  const { envOpts, topOpts, unit, cant, salsas } = rollModalSnapshot(cfg);
+  const snap = rollModalSnapshot(cfg);
+  const { unit, cant, salsas } = snap;
   const completa = rollConfigCompleta(cfg);
   return `
     <div class="pedir-modal-backdrop is-open" id="roll-overlay" role="dialog" aria-modal="true">
@@ -1306,81 +1233,19 @@ function renderRollModal() {
           <button type="button" class="pedir-icon-btn" id="btn-cerrar-roll" aria-label="Cerrar">×</button>
         </header>
         <div class="pedir-modal-body">
-          <div class="pedir-opt">
-            <p><strong>Envoltura</strong></p>
-            <div class="pedir-chips">
-              ${envOpts
-                .map(
-                  (e) => `
-                <button type="button" class="pedir-chip ${
-                  cfg.envoltura === e.env ? "is-on" : ""
-                }" data-roll-env="${escapeHtml(e.env)}">${escapeHtml(e.env)} · ${money(
-                    e.precio
-                  )}</button>`
-                )
-                .join("")}
-            </div>
-          </div>
-          <div class="pedir-opt">
-            <p><strong>Carne o vegetal</strong></p>
-            <div class="pedir-chips">
-              ${RELLENOS_ROLL.map(
-                (r) => `
-                <button type="button" class="pedir-chip ${
-                  cfg.relleno === r ? "is-on" : ""
-                }" data-roll-relleno="${escapeHtml(r)}">${escapeHtml(r)}</button>`
-              ).join("")}
-            </div>
-          </div>
-          <div class="pedir-opt">
-            <p><strong>Acompañamiento</strong></p>
-            <div class="pedir-chips">
-              <button type="button" class="pedir-chip ${
-                cfg.acompanamientoTipo === "queso" ? "is-on" : ""
-              }" data-roll-acomp="queso">${escapeHtml(ACOMP_QUESO)}</button>
-              ${VEGETALES_ROLL.map(
-                (v) => `
-                <button type="button" class="pedir-chip ${
-                  cfg.acompanamientoTipo === "vegetal" && cfg.vegetal === v
-                    ? "is-on"
-                    : ""
-                }" data-roll-acomp="vegetal" data-roll-vegetal="${escapeHtml(
-                  v
-                )}">${escapeHtml(v)}</button>`
-              ).join("")}
-            </div>
-          </div>
-          ${
-            topOpts.length
-              ? `<div class="pedir-opt">
-            <p><strong>Topping</strong></p>
-            <div class="pedir-chips">
-              ${topOpts
-                .map(
-                  (t) => `
-                <button type="button" class="pedir-chip ${
-                  cfg.toppings[t.key] ? "is-on" : ""
-                }" data-roll-topping="${escapeHtml(t.key)}">${escapeHtml(
-                    t.label
-                  )} · +${money(t.precio)}</button>`
-                )
-                .join("")}
-            </div>
-          </div>`
-              : ""
-          }
-          <div class="pedir-opt">
-            <p><strong>Salsas extras</strong> <span>· ${money(PRECIO_SALSA_EXTRA_ROLL)} c/u</span></p>
-            <div class="pedir-chips">
-              ${SALSAS_ROLL.map(
-                (s) => `
-                <button type="button" class="pedir-chip ${
-                  cfg.salsas[s] ? "is-on" : ""
-                }" data-roll-salsa="${escapeHtml(s)}">${escapeHtml(s)}</button>`
-              ).join("")}
-            </div>
-            ${salsas.length ? `<p class="pedir-modal-note">${salsas.length} salsa(s)</p>` : ""}
-          </div>
+          ${renderRollOptionBlocks(cfg, snap, {
+            blockClass: "pedir-opt",
+            chipsClass: "pedir-chips",
+            chipClass: "pedir-chip",
+            showSalsasNote: true,
+            titles: {
+              envoltura: `<p><strong>Envoltura</strong></p>`,
+              relleno: `<p><strong>Carne o vegetal</strong></p>`,
+              acomp: `<p><strong>Acompañamiento</strong></p>`,
+              topping: `<p><strong>Topping</strong></p>`,
+              salsas: (precio) => `<p><strong>Salsas extras</strong> <span>· ${precio} c/u</span></p>`,
+            },
+          })}
           <div class="pedir-field">
             <label>Cantidad</label>
             <div class="pedir-qty pedir-qty-lg">
@@ -1405,9 +1270,9 @@ function renderRollModal() {
 function renderGohanModal() {
   const cfg = state.gohanConfig;
   if (!cfg) return "";
-  const { unit, cant, precioFuray, furay } = gohanModalSnapshot(cfg);
+  const snap = gohanModalSnapshot(cfg);
+  const { unit, cant, precioFuray } = snap;
   const completa = gohanConfigCompleta(cfg);
-  const vegCount = (cfg.vegetales || []).length;
   return `
     <div class="pedir-modal-backdrop is-open" id="gohan-overlay" role="dialog" aria-modal="true">
       <div class="pedir-modal pedir-modal-wide">
@@ -1423,54 +1288,24 @@ function renderGohanModal() {
           <button type="button" class="pedir-icon-btn" id="btn-cerrar-gohan" aria-label="Cerrar">×</button>
         </header>
         <div class="pedir-modal-body">
-          <p class="pedir-modal-note">Incluye arroz, queso phila, salsa y espolvoreado</p>
-          <div class="pedir-opt">
-            <p><strong>Espolvoreado</strong></p>
-            <div class="pedir-chips">
-              ${ESPOLVOREADOS_GOHAN.map(
-                (e) => `
-                <button type="button" class="pedir-chip ${
-                  cfg.espolvoreado === e ? "is-on" : ""
-                }" data-gohan-espol="${escapeHtml(e)}">${escapeHtml(e)}</button>`
-              ).join("")}
-            </div>
-          </div>
-          <div class="pedir-opt">
-            <p><strong>Proteína o vegetal</strong></p>
-            <div class="pedir-chips">
-              ${PROTEINAS_GOHAN.map(
-                (r) => `
-                <button type="button" class="pedir-chip ${
-                  cfg.proteina === r ? "is-on" : ""
-                }" data-gohan-proteina="${escapeHtml(r)}">${escapeHtml(r)}</button>`
-              ).join("")}
-            </div>
-            ${
-              furay
-                ? `<div class="pedir-chips" style="margin-top:8px">
-                <button type="button" class="pedir-chip ${
-                  cfg.furay ? "is-on" : ""
-                }" id="btn-gohan-furay">Furay · +${money(precioFuray)}</button>
-              </div>`
-                : ""
-            }
-          </div>
-          <div class="pedir-opt">
-            <p><strong>Vegetales</strong><span id="gohan-veg-hint">${
-              vegCount ? ` · ${vegCount}/2` : ""
-            }</span> <span>· elige 2</span></p>
-            <p class="pedir-opt-msg${cfg.vegError ? " is-error" : ""}" id="gohan-veg-error" role="alert">${
-              cfg.vegError ? escapeHtml(cfg.vegError) : ""
-            }</p>
-            <div class="pedir-chips">
-              ${VEGETALES_GOHAN.map(
-                (v) => `
-                <button type="button" class="pedir-chip ${
-                  (cfg.vegetales || []).includes(v) ? "is-on" : ""
-                }" data-gohan-veg="${escapeHtml(v)}">${escapeHtml(v)}</button>`
-              ).join("")}
-            </div>
-          </div>
+          ${renderGohanOptionBlocks(cfg, snap, {
+            blockClass: "pedir-opt",
+            chipsClass: "pedir-chips",
+            chipClass: "pedir-chip",
+            introHtml: `<p class="pedir-modal-note">Incluye arroz, queso phila, salsa y espolvoreado</p>`,
+            titles: {
+              espolvoreado: `<p><strong>Espolvoreado</strong></p>`,
+              proteina: `<p><strong>Proteína o vegetal</strong></p>`,
+              vegetales: (vegCount) =>
+                `<p><strong>Vegetales</strong><span id="gohan-veg-hint">${
+                  vegCount ? ` · ${vegCount}/2` : ""
+                }</span> <span>· elige 2</span></p>`,
+            },
+            vegErrorHtml: (vegError) =>
+              `<p class="pedir-opt-msg${vegError ? " is-error" : ""}" id="gohan-veg-error" role="alert">${
+                vegError ? escapeHtml(vegError) : ""
+              }</p>`,
+          })}
           <div class="pedir-field">
             <label>Cantidad</label>
             <div class="pedir-qty pedir-qty-lg">
