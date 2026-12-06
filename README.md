@@ -60,6 +60,8 @@ Prefijo oficial: **`/api/v1/`**. Las mismas rutas responden también en `/api/` 
 | POST | `/api/v1/token/refresh/` | Refresh JWT |
 | POST | `/api/v1/registro/` | Registro público (crea cajero + JWT) |
 | GET | `/api/v1/me/` | Usuario autenticado |
+| GET/POST/PATCH | `/api/v1/usuarios/` | Solo admin. Cuentas del equipo (rol administrador o cajero). No se borran |
+| POST | `/api/v1/usuarios/{id}/desactivar/` · `activar/` · `cambiar-clave/` | Solo admin. Una cuenta desactivada no puede entrar |
 | GET | `/api/v1/carta/` | Público. Productos activos |
 | GET | `/api/v1/horario-pedidos/` | Público. Si la carta acepta pedidos ahora |
 | GET/PUT/PATCH | `/api/v1/horario-pedidos/config/` | Lectura: cajero y admin. Escritura: admin |
