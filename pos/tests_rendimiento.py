@@ -65,3 +65,40 @@ class RendimientoQueriesTests(BaseAPITest):
             6,
             f"Se esperaban <=6 queries en /api/productos/, hubo {len(ctx)}",
         )
+
+    def test_listado_pedidos_no_genera_n_mas_1_por_faltantes(self):
+        from pos.models import DetallePedido, IngredienteReceta, Pedido
+
+        insumo = Inventario.objects.create(nombre="Arroz", peso_kg=Decimal("0.050"), es_insumo=True)
+        IngredienteReceta.objects.create(producto=self.producto, insumo=insumo, peso_kg=Decimal("0.100"))
+
+        for i in range(10):
+            ped = Pedido.objects.create(
+                nombre_cliente=f"Cliente {i}",
+                telefono="+56912345678",
+                tipo_entrega=Venta.TipoEntrega.RETIRO,
+                estado=Pedido.Estado.EN_TIENDA,
+                metodo_pago=Pedido.MetodoPago.TIENDA,
+                buy_order=f"TESTORD{i:05d}",
+                total=Decimal("5000.00"),
+            )
+            DetallePedido.objects.create(
+                pedido=ped,
+                producto=self.producto,
+                cantidad=1,
+                subtotal=Decimal("5000.00"),
+            )
+
+        self.auth(self.admin)
+        with CaptureQueriesContext(connection) as ctx:
+            r = self.client.get("/api/pedidos/")
+        self.assertEqual(r.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(r.data["results"]), 10)
+        self.assertTrue(all(len(p["faltantes"]) == 1 for p in r.data["results"]))
+        # Antes eran ~70+ queries para 10 pedidos; en bloque debe mantenerse <= 15
+        self.assertLessEqual(
+            len(ctx),
+            15,
+            f"Se esperaban <=15 queries en /api/pedidos/, hubo {len(ctx)}",
+        )
+

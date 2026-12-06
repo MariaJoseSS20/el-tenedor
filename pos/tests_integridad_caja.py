@@ -179,3 +179,101 @@ class IntegridadCajaYSyncTests(BaseAPITest):
         nuevo.refresh_from_db()
         self.assertEqual(self.producto.precio, Decimal("9990.00"))
         self.assertEqual(nuevo.estado, Producto.Estado.ACTIVO)
+
+    def test_promocion_con_productos_personalizables_acepta_elegidos(self):
+        from pos.models import IngredienteReceta, Inventario, PorcionArmable
+
+        roll = Producto.objects.create(
+            nombre="Arma tu Roll · Panko",
+            precio=Decimal("6300.00"),
+            categoria=Producto.Categoria.ROLLS,
+        )
+        salmon = Inventario.objects.create(nombre="Salmón", peso_kg=Decimal("1.000"))
+        PorcionArmable.objects.create(
+            componente="roll:relleno:Salmón",
+            insumo=salmon,
+            peso_kg=Decimal("0.060"),
+        )
+        self.auth(self.admin)
+        promo = self.client.post(
+            "/api/productos/",
+            {
+                "nombre": "Promo Roll Panko",
+                "categoria": "promociones",
+                "precio": "5990",
+                "promo_grupos": [{"cantidad": 1, "productos": [roll.pk]}],
+            },
+            format="json",
+        )
+        self.assertEqual(promo.status_code, status.HTTP_201_CREATED, promo.data)
+
+        self.auth(self.cajero)
+        venta = self.client.post(
+            "/api/ventas/",
+            {
+                "metodo_pago": "efectivo",
+                "tipo_entrega": "retiro",
+                "detalles": [
+                    {
+                        "producto": promo.data["id"],
+                        "cantidad": 1,
+                        "seleccion_receta": {
+                            "unidades_promo": [
+                                {
+                                    "producto": roll.pk,
+                                    "elegidos": ["roll:relleno:Salmón"],
+                                }
+                            ]
+                        },
+                    }
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(venta.status_code, status.HTTP_201_CREATED, venta.data)
+        salmon.refresh_from_db()
+        self.assertEqual(salmon.peso_kg, Decimal("0.940"))
+
+    def test_egreso_en_turno_2_solo_considera_efectivo_del_turno_2(self):
+        # Turno 1: fondo 20.000 + venta efectivo 5.000 -> se cierra
+        self.auth(self.admin)
+        t1 = self.client.post("/api/turnos/abrir/", {"fondo_inicial": "20000.00"}, format="json").data
+        self.auth(self.cajero)
+        self.client.post(
+            "/api/ventas/",
+            {
+                "metodo_pago": "efectivo",
+                "tipo_entrega": "retiro",
+                "detalles": [{"producto": self.producto.id, "cantidad": 1}],
+            },
+            format="json",
+        )
+        self.auth(self.admin)
+        self.client.post(f"/api/turnos/{t1['id']}/cerrar/", {"efectivo_contado": "25000.00"}, format="json")
+
+        # Turno 2: fondo 10.000 sin ventas -> no debe poder sacar 15.000
+        self.client.post("/api/turnos/abrir/", {"fondo_inicial": "10000.00"}, format="json")
+        self.auth(self.cajero)
+        exceso = self.client.post(
+            "/api/egresos/",
+            {"monto": "15000.00", "descripcion": "Excede turno 2"},
+            format="json",
+        )
+        self.assertEqual(exceso.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_comanda_delivery_acepta_zona_delivery(self):
+        from pos.models import ZonaDelivery
+
+        zona = ZonaDelivery.objects.create(nombre="Centro Comanda", precio=Decimal("3000.00"))
+        self.auth(self.cajero)
+        r = self.client.post(
+            "/api/comandas/",
+            {
+                "modalidad": "delivery",
+                "zona_delivery": zona.id,
+                "lineas": [{"producto": self.producto.id, "cantidad": 1, "observacion": "sin mayo"}],
+            },
+            format="json",
+        )
+        self.assertEqual(r.status_code, status.HTTP_201_CREATED, r.data)
+

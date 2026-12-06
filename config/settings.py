@@ -65,6 +65,7 @@ INSTALLED_APPS = [
     "django.contrib.staticfiles",
     "rest_framework",
     "rest_framework_simplejwt",
+    "rest_framework_simplejwt.token_blacklist",
     "corsheaders",
     "pos",
 ]
@@ -111,6 +112,7 @@ if DATABASE_URL:
             "default": dj_database_url.config(
                 default=DATABASE_URL,
                 conn_max_age=600,
+                conn_health_checks=True,
                 ssl_require=env_bool("DB_SSL_REQUIRE", True),
             )
         }
@@ -194,12 +196,15 @@ REST_FRAMEWORK = {
         "login": "10/minute",
         "pedidos": "10/minute",
     },
+    # En producción (detrás de proxy inverso como Render) evitar spoofing de X-Forwarded-For.
+    "NUM_PROXIES": int(os.environ.get("NUM_PROXIES", "0" if DEBUG else "1")),
 }
 
 SIMPLE_JWT = {
-    "ACCESS_TOKEN_LIFETIME": timedelta(hours=8),
+    "ACCESS_TOKEN_LIFETIME": timedelta(minutes=30),
     "REFRESH_TOKEN_LIFETIME": timedelta(days=7),
-    "ROTATE_REFRESH_TOKENS": False,
+    "ROTATE_REFRESH_TOKENS": True,
+    "BLACKLIST_AFTER_ROTATION": True,
     "AUTH_HEADER_TYPES": ("Bearer",),
 }
 

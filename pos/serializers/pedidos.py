@@ -150,6 +150,9 @@ class PedidoSerializer(serializers.ModelSerializer):
         """Insumos que no alcanzan según la existencia actual (solo pedidos por aceptar)."""
         if pedido.estado not in Pedido.POR_ACEPTAR:
             return []
+        precalculados = self.context.get("faltantes_por_pedido")
+        if precalculados is not None and pedido.pk in precalculados:
+            return precalculados[pedido.pk]
         return faltantes_de(pedido)
 
     def get_aceptado_por_nombre(self, pedido):
@@ -227,6 +230,8 @@ class PedidoCreateSerializer(serializers.Serializer):
     def validate_detalles(self, value):
         if not value:
             raise serializers.ValidationError("El pedido debe incluir al menos un ítem.")
+        if len(value) > 50:
+            raise serializers.ValidationError("El pedido puede incluir hasta 50 ítems.")
         return value
 
     def validate(self, attrs):

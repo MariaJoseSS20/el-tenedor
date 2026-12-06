@@ -48,7 +48,7 @@ class InventarioViewSet(viewsets.ModelViewSet):
 
     queryset = Inventario.objects.filter(
         Q(es_insumo=True) | Q(peso_kg__isnull=False) | Q(categoria__in=["bebestibles", "salsas_liquidas"])
-    )
+    ).prefetch_related("componentes_preparacion__insumo")
     serializer_class = InventarioSerializer
     permission_classes = [PuedeAjustarInventario]
     http_method_names = ["get", "post", "put", "patch", "delete", "head", "options"]

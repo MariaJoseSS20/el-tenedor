@@ -25,7 +25,7 @@ services:
         sync: false
       - key: FRONTEND_PEDIR_URL
         sync: false
-      - key: ALLOWED_HOSTS
-        value: ".onrender.com"
+      - key: NUM_PROXIES
+        value: "1"
       - key: DB_SSL_REQUIRE
         value: "True"

@@ -69,18 +69,23 @@ def seleccion_para_venta(producto, seleccion):
         raise ValidationError(error)
 
     ids = {item["producto"] for item in unidades}
-    activos = dict(Producto.objects.filter(pk__in=ids, estado="activo")
-                  .exclude(categoria="promociones").values_list("pk", "categoria"))
+    activos = {
+        p.pk: p
+        for p in Producto.objects.filter(pk__in=ids, estado="activo")
+        .exclude(categoria="promociones")
+    }
     if activos.keys() != ids or any(
-        item.get("salsa_incluida") and activos[item["producto"]] != Producto.Categoria.SHAWARMAS
+        item.get("salsa_incluida") and activos[item["producto"]].categoria != Producto.Categoria.SHAWARMAS
         for item in unidades
     ):
         raise ValidationError(error)
     for item in unidades:
-        if activos[item["producto"]] == Producto.Categoria.TABLAS and item.get("omitidos"):
+        producto_unidad = activos[item["producto"]]
+        if producto_unidad.categoria == Producto.Categoria.TABLAS and item.get("omitidos"):
             raise ValidationError({"detalles": "Los ingredientes de las tablas no se pueden quitar ni cambiar."})
-        if item.get("elegidos"):
-            raise ValidationError(error)
+        error_eleccion = validar_elegidos(producto_unidad, item)
+        if error_eleccion:
+            raise ValidationError({"detalles": error_eleccion})
     return {"unidades_promo": unidades}
 
 
@@ -271,6 +276,187 @@ def faltantes(lineas):
 def faltantes_de(origen):
     """Faltantes de una Venta o un Pedido según la existencia actual."""
     return faltantes(calcular_consumo(detalles_para_inventario(origen)))
+
+
+def faltantes_por_pedidos(pedidos):
+    """
+    Calcula faltantes para un lote de pedidos en consultas acotadas (evita N+1
+    al listar la bandeja de pedidos web).
+    """
+    por_aceptar = [p for p in pedidos if p.estado in p.POR_ACEPTAR]
+    if not por_aceptar:
+        return {}
+
+    detalles_por_pedido = {}
+    todos_detalles = []
+    for pedido in por_aceptar:
+        items = []
+        for det in pedido.detalles.all():
+            seleccion = det.seleccion_receta or {}
+            unidades = seleccion.get("unidades_promo", [])
+            if not unidades:
+                items.append({
+                    "producto_id": det.producto_id,
+                    "cantidad": det.cantidad,
+                    "seleccion_receta": seleccion,
+                })
+            for u in unidades:
+                items.append({
+                    "producto_id": u["producto"],
+                    "cantidad": det.cantidad,
+                    "seleccion_receta": u,
+                })
+        detalles_por_pedido[pedido.pk] = items
+        todos_detalles.extend(items)
+
+    if not todos_detalles:
+        return {p.pk: [] for p in por_aceptar}
+
+    productos_ids = {d["producto_id"] for d in todos_detalles}
+    for d in todos_detalles:
+        salsa = (d["seleccion_receta"] or {}).get("salsa_incluida")
+        if salsa:
+            productos_ids.add(salsa)
+
+    productos = {p.pk: p for p in Producto.objects.filter(pk__in=productos_ids)}
+    recetas = defaultdict(list)
+    for ing in IngredienteReceta.objects.filter(producto_id__in=productos_ids).order_by("id"):
+        recetas[ing.producto_id].append(ing)
+    inventario_sabores = dict(Inventario.objects.filter(
+        categoria="salsas_liquidas", sabor_extra__isnull=False,
+    ).values_list("sabor_extra", "pk"))
+    stock_por_producto = dict(Inventario.objects.filter(
+        producto_stock_id__in=productos_ids, categoria__in=CATEGORIAS_POR_UNIDAD,
+    ).values_list("producto_stock_id", "pk"))
+
+    componentes_cache = {}
+    claves_porcion = set()
+    for pedido_id, items in detalles_por_pedido.items():
+        lista_comp = []
+        for d in items:
+            prod = productos.get(d["producto_id"])
+            comp = componentes_de_venta(prod, d["seleccion_receta"] or {}) if prod else None
+            lista_comp.append(comp)
+            if comp:
+                claves_porcion.update(comp)
+        componentes_cache[pedido_id] = lista_comp
+
+    porciones = defaultdict(list)
+    if claves_porcion:
+        for porcion in PorcionArmable.objects.filter(componente__in=claves_porcion).order_by("id"):
+            porciones[porcion.componente].append(porcion)
+
+    lineas_por_pedido = {}
+    insumos_ids = set()
+    for pedido_id, items in detalles_por_pedido.items():
+        lineas = []
+        for d, componentes in zip(items, componentes_cache[pedido_id]):
+            producto = productos.get(d["producto_id"])
+            if producto is None:
+                continue
+            nombre = producto.nombre
+            cantidad = d["cantidad"]
+            seleccion = d["seleccion_receta"] or {}
+
+            sabor = seleccion.get("sabor_extra") or TOPPINGS_SALSA.get(nombre.strip().casefold())
+            insumo_sabor = inventario_sabores.get(sabor)
+            if insumo_sabor is not None:
+                lineas.append(Linea(nombre, insumo_sabor, unidades=cantidad))
+            elif producto.pk in stock_por_producto:
+                lineas.append(Linea(nombre, stock_por_producto[producto.pk], unidades=cantidad))
+
+            salsa = seleccion.get("salsa_incluida")
+            if salsa in stock_por_producto:
+                nombre_salsa = productos[salsa].nombre if salsa in productos else nombre
+                lineas.append(Linea(f"{nombre} · {nombre_salsa}", stock_por_producto[salsa], unidades=cantidad))
+
+            if producto.extra_insumo_id and producto.extra_peso_kg:
+                lineas.append(Linea(nombre, producto.extra_insumo_id, peso_kg=producto.extra_peso_kg * cantidad))
+
+            if componentes is not None:
+                for clave in componentes:
+                    for porcion in porciones[clave]:
+                        lineas.append(Linea(nombre, porcion.insumo_id, peso_kg=porcion.peso_kg * cantidad))
+                continue
+
+            omitidos = set(seleccion.get("omitidos", []))
+            elegidos = set(seleccion.get("elegidos", []))
+            for ingrediente in recetas[producto.pk]:
+                componente = ingrediente.componente
+                clave = f"insumo:{ingrediente.insumo_id}" if componente == "opcional" else componente
+                depende_de_eleccion = componente.startswith(
+                    ("roll:", "gohan:", "shawarma:proteina:", "shawarma:masa:")
+                )
+                if clave in omitidos or (depende_de_eleccion and componente not in elegidos):
+                    continue
+                lineas.append(Linea(nombre, ingrediente.insumo_id, peso_kg=ingrediente.peso_kg * cantidad))
+        lineas_por_pedido[pedido_id] = lineas
+        for l in lineas:
+            insumos_ids.add(l.insumo_id)
+
+    # Expandir preparaciones propias en bloque.
+    for _ in range(PROFUNDIDAD_MAXIMA_PREPARACION):
+        preparaciones = set(
+            Inventario.objects.filter(pk__in=insumos_ids, es_preparacion=True).values_list("pk", flat=True)
+        )
+        if not preparaciones:
+            break
+        comp_prep = defaultdict(list)
+        for item in IngredientePreparacion.objects.filter(preparacion_id__in=preparaciones).order_by("id"):
+            comp_prep[item.preparacion_id].append(item)
+        nuevos_ids = set()
+        for pedido_id, lineas in lineas_por_pedido.items():
+            siguiente = []
+            for linea in lineas:
+                if linea.peso_kg is None or linea.insumo_id not in preparaciones:
+                    siguiente.append(linea)
+                    nuevos_ids.add(linea.insumo_id)
+                    continue
+                for item in comp_prep[linea.insumo_id]:
+                    siguiente.append(Linea(
+                        linea.producto_nombre, item.insumo_id,
+                        peso_kg=(linea.peso_kg * item.peso_kg).quantize(Decimal("0.001")),
+                    ))
+                    nuevos_ids.add(item.insumo_id)
+            lineas_por_pedido[pedido_id] = siguiente
+        insumos_ids = nuevos_ids
+
+    insumos = _insumos(insumos_ids)
+    resultado_final = {}
+    for pedido_id, lineas in lineas_por_pedido.items():
+        peso = defaultdict(lambda: CERO)
+        unidades = defaultdict(int)
+        for linea in lineas:
+            if linea.peso_kg is not None:
+                peso[linea.insumo_id] += linea.peso_kg
+            if linea.unidades is not None:
+                unidades[linea.insumo_id] += linea.unidades
+        falt = []
+        for insumo_id, requerido in peso.items():
+            insumo = insumos.get(insumo_id)
+            if insumo is None or not _controla_peso(insumo):
+                continue
+            disponible = insumo.peso_kg if insumo.peso_kg is not None else CERO
+            if requerido > disponible:
+                falt.append({
+                    "insumo": insumo.pk, "nombre": insumo.nombre, "unidad": "kg",
+                    "disponible": str(disponible), "requerido": str(requerido),
+                    "falta": str(requerido - max(disponible, CERO)),
+                    "sin_registro": insumo.peso_kg is None,
+                })
+        for insumo_id, requerido in unidades.items():
+            insumo = insumos.get(insumo_id)
+            if insumo is None or not _controla_unidades(insumo):
+                continue
+            if requerido > insumo.cantidad:
+                falt.append({
+                    "insumo": insumo.pk, "nombre": insumo.nombre, "unidad": "u",
+                    "disponible": str(insumo.cantidad), "requerido": str(requerido),
+                    "falta": str(requerido - max(insumo.cantidad, 0)),
+                    "sin_registro": False,
+                })
+        resultado_final[pedido_id] = sorted(falt, key=lambda item: item["nombre"].casefold())
+    return resultado_final
 
 
 def _peso(expresion):

@@ -1569,6 +1569,8 @@ async function refreshPedidos({ silent = true } = {}) {
   }
 }
 
+let visibilityHandler = null;
+
 function startPedidosPolling() {
   stopPedidosPolling();
   refreshPedidos({ silent: true });
@@ -1576,11 +1578,22 @@ function startPedidosPolling() {
   refreshAlertasStock();
   let vueltas = 0;
   state.pedidosPollTimer = setInterval(() => {
+    if (document.hidden) return;
     refreshPedidos({ silent: true });
     refreshTurno({ rerender: true });
     vueltas += 1;
     if (vueltas % 6 === 0) refreshAlertasStock(); // cada minuto
   }, 10000);
+  if (visibilityHandler) {
+    document.removeEventListener("visibilitychange", visibilityHandler);
+  }
+  visibilityHandler = () => {
+    if (!document.hidden && state.user) {
+      refreshPedidos({ silent: true });
+      refreshTurno({ rerender: true });
+    }
+  };
+  document.addEventListener("visibilitychange", visibilityHandler);
 }
 
 /** Consulta qué insumos se están acabando y avisa los que aparecen por primera vez. */
@@ -1674,6 +1687,10 @@ function stopPedidosPolling() {
   if (state.pedidosPollTimer) {
     clearInterval(state.pedidosPollTimer);
     state.pedidosPollTimer = null;
+  }
+  if (visibilityHandler) {
+    document.removeEventListener("visibilitychange", visibilityHandler);
+    visibilityHandler = null;
   }
 }
 
@@ -4972,7 +4989,7 @@ setInterval(() => {
     const producto = state.productos.find((p) => String(p.id) === tarjeta.dataset.promocion);
     tarjeta.hidden = !producto || !promocionVigente(producto, ahora);
   });
-}, 1000);
+}, 15000);
 
 if ("serviceWorker" in navigator && import.meta.env.PROD) {
   navigator.serviceWorker.register("/sw.js").catch(() => {});

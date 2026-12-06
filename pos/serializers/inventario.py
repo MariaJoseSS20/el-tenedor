@@ -209,9 +209,8 @@ class InventarioSerializer(serializers.ModelSerializer):
     def get_componentes_preparacion(self, insumo):
         if not insumo.es_preparacion:
             return []
-        return IngredientePreparacionSerializer(
-            insumo.componentes_preparacion.select_related("insumo").order_by("id"), many=True,
-        ).data
+        componentes = sorted(insumo.componentes_preparacion.all(), key=lambda c: c.id)
+        return IngredientePreparacionSerializer(componentes, many=True).data
 
     def _sin_negativo_nuevo(self, campo, valor):
         anterior = getattr(self.instance, campo, None) if self.instance else None

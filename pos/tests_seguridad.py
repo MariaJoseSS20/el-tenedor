@@ -196,3 +196,68 @@ class CookieCsrfYPedidoPublicoTests(BaseAPITest):
             )
         self.assertEqual(r.status_code, status.HTTP_201_CREATED)
         self.assertIn("pedido_id", r.data)
+
+    def test_logout_revoca_refresh_token_y_refresh_bloquea_origen_externo(self):
+        client = APIClient()
+        login_res = client.post(
+            "/api/token/",
+            {"username": self.cajero.username, "password": "pass1234"},
+            format="json",
+        )
+        self.assertEqual(login_res.status_code, status.HTTP_200_OK)
+        refresh_token = login_res.data["refresh"]
+
+        # Refresh vía cookie desde origen no autorizado es bloqueado
+        bloqueado = client.post(
+            "/api/token/refresh/",
+            {},
+            format="json",
+            HTTP_ORIGIN="https://atacante.example",
+        )
+        self.assertEqual(bloqueado.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Logout revoca el refresh token
+        out = client.post(
+            "/api/logout/",
+            {},
+            format="json",
+            HTTP_ORIGIN="http://localhost:5180",
+        )
+        self.assertEqual(out.status_code, status.HTTP_200_OK)
+
+        # Intentar reutilizar el refresh token revocado devuelve 401
+        reuso = client.post(
+            "/api/token/refresh/",
+            {"refresh": refresh_token},
+            format="json",
+        )
+        self.assertEqual(reuso.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_direccion_ip_respeta_num_proxies(self):
+        from django.test import RequestFactory
+        from pos.views.comun import direccion_ip
+
+        rf = RequestFactory()
+        req = rf.get(
+            "/api/bitacora/",
+            REMOTE_ADDR="10.0.0.1",
+            HTTP_X_FORWARDED_FOR="1.2.3.4, 203.0.113.50",
+        )
+        with override_settings(REST_FRAMEWORK={"NUM_PROXIES": 1}):
+            self.assertEqual(direccion_ip(req), "203.0.113.50")
+        with override_settings(REST_FRAMEWORK={"NUM_PROXIES": 0}):
+            self.assertEqual(direccion_ip(req), "10.0.0.1")
+
+    def test_carta_publica_excluye_productos_eliminados(self):
+        Producto.objects.create(
+            nombre="Producto Eliminado",
+            precio=Decimal("3000.00"),
+            categoria=Producto.Categoria.PICOTEO,
+            estado=Producto.Estado.ACTIVO,
+            eliminado=True,
+        )
+        r = APIClient().get("/api/carta/")
+        self.assertEqual(r.status_code, status.HTTP_200_OK)
+        nombres = [p["nombre"] for p in r.data]
+        self.assertNotIn("Producto Eliminado", nombres)
+

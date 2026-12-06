@@ -184,10 +184,12 @@ def resumen_gastos(desde, hasta):
         gastos.filter(tipo=Gasto.Tipo.GASTO).aggregate(t=Sum("monto"))["t"]
         or Decimal("0.00")
     )
+    inicio_rango, _ = rango_dia_local(desde)
+    _, fin_rango = rango_dia_local(hasta)
     total_ventas = (
         Venta.objects.filter(
-            fecha_hora__date__gte=desde,
-            fecha_hora__date__lte=hasta,
+            fecha_hora__gte=inicio_rango,
+            fecha_hora__lt=fin_rango,
             estado=Venta.Estado.COMPLETADA,
         ).aggregate(t=Sum("total"))["t"]
         or Decimal("0.00")

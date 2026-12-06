@@ -1576,13 +1576,23 @@ class RegistroYPaginacionTests(BaseAPITest):
         self.assertEqual(me.status_code, status.HTTP_200_OK)
         self.assertEqual(me.data["username"], self.cajero.username)
 
-        # 3. /api/token/refresh/ funciona leyendo la cookie HttpOnly de refresh
-        ref = self.client.post("/api/token/refresh/", {}, format="json")
+        # 3. /api/token/refresh/ funciona leyendo la cookie HttpOnly de refresh (con origen confiable)
+        ref = self.client.post(
+            "/api/token/refresh/",
+            {},
+            format="json",
+            HTTP_ORIGIN="http://localhost:5180",
+        )
         self.assertEqual(ref.status_code, status.HTTP_200_OK)
         self.assertIn("el_tenedor_access", ref.cookies)
 
-        # 4. /api/logout/ limpia las cookies de sesión
-        out = self.client.post("/api/logout/", {}, format="json")
+        # 4. /api/logout/ revoca el refresh token y limpia las cookies de sesión
+        out = self.client.post(
+            "/api/logout/",
+            {},
+            format="json",
+            HTTP_ORIGIN="http://localhost:5180",
+        )
         self.assertEqual(out.status_code, status.HTTP_200_OK)
         self.assertEqual(out.cookies["el_tenedor_access"].value, "")
         self.assertEqual(out.cookies["el_tenedor_refresh"].value, "")

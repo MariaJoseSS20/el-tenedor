@@ -150,7 +150,7 @@ class CartaView(APIView):
 
     def get(self, request):
         qs = (
-            Producto.objects.filter(estado=Producto.Estado.ACTIVO)
+            Producto.objects.filter(estado=Producto.Estado.ACTIVO, eliminado=False)
             .prefetch_related("ingredientes_receta__insumo")
             .order_by("categoria", "nombre")
         )

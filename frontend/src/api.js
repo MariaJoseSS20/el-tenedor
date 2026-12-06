@@ -112,22 +112,30 @@ async function fetchAllPages(path) {
   return all;
 }
 
+let refreshPromise = null;
+
 async function refreshAccess() {
-  try {
-    const res = await fetch(`${API_BASE}/api/token/refresh/`, {
-      method: "POST",
-      credentials: "include",
-      headers: { "Content-Type": "application/json" },
-      body: "{}",
-    });
-    if (!res.ok) {
-      clearSession();
+  if (refreshPromise) return refreshPromise;
+  refreshPromise = (async () => {
+    try {
+      const res = await fetch(`${API_BASE}/api/token/refresh/`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      if (!res.ok) {
+        clearSession();
+        return false;
+      }
+      return true;
+    } catch {
       return false;
+    } finally {
+      refreshPromise = null;
     }
-    return true;
-  } catch {
-    return false;
-  }
+  })();
+  return refreshPromise;
 }
 
 export async function login(username, password) {

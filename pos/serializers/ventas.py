@@ -125,6 +125,8 @@ class VentaSerializer(serializers.ModelSerializer):
     def validate_detalles(self, value):
         if not value:
             raise serializers.ValidationError("La venta debe incluir al menos un detalle.")
+        if len(value) > 50:
+            raise serializers.ValidationError("Una venta puede incluir hasta 50 líneas.")
         return value
 
     def validate_pagos(self, value):
@@ -296,6 +298,8 @@ class SyncVentaItemSerializer(serializers.Serializer):
     def validate_detalles(self, value):
         if not value:
             raise serializers.ValidationError("Cada venta debe incluir al menos un detalle.")
+        if len(value) > 50:
+            raise serializers.ValidationError("Cada venta puede incluir hasta 50 líneas.")
         return value
 
     def validate_pagos(self, value):
@@ -318,7 +322,9 @@ class SyncVentasSerializer(serializers.Serializer):
     Solo valida estructura del lote; cada ítem se valida al procesarlo.
     """
 
-    ventas = serializers.ListField(child=serializers.DictField(), allow_empty=False)
+    ventas = serializers.ListField(
+        child=serializers.DictField(), allow_empty=False, max_length=100
+    )
 
     def to_internal_value(self, data):
         if isinstance(data, list):

@@ -25,6 +25,7 @@ from ..serializers import (
     ZonaDeliverySerializer,
 )
 from ..services_caja import recalcular_caja_si_existe
+from ..services_inventario import faltantes_por_pedidos
 from ..services_pedidos import (
     aceptar_pedido,
     cancelar_pedido,
@@ -241,6 +242,17 @@ class PedidoViewSet(
                 .order_by("creado_en")
             )
         return qs
+
+    def list(self, request, *args, **kwargs):
+        queryset = self.filter_queryset(self.get_queryset())
+        page = self.paginate_queryset(queryset)
+        items = list(page) if page is not None else list(queryset)
+        ctx = self.get_serializer_context()
+        ctx["faltantes_por_pedido"] = faltantes_por_pedidos(items)
+        serializer = self.get_serializer(items, many=True, context=ctx)
+        if page is not None:
+            return self.get_paginated_response(serializer.data)
+        return Response(serializer.data)
 
     def create(self, request, *args, **kwargs):
         pkg = _views_pkg()

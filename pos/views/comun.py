@@ -2,6 +2,7 @@
 
 from datetime import date
 
+from django.conf import settings
 from django.utils import timezone
 from rest_framework import serializers
 from rest_framework.response import Response
@@ -42,9 +43,13 @@ def parse_fecha_query(request):
 
 
 def direccion_ip(request):
+    num_proxies = int(getattr(settings, "REST_FRAMEWORK", {}).get("NUM_PROXIES", 0) or 0)
     forwarded = request.META.get("HTTP_X_FORWARDED_FOR", "")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
+    if forwarded and num_proxies > 0:
+        partes = [p.strip() for p in forwarded.split(",") if p.strip()]
+        if partes:
+            idx = max(0, len(partes) - num_proxies)
+            return partes[idx]
     return request.META.get("REMOTE_ADDR") or "127.0.0.1"
 
 
@@ -73,7 +78,7 @@ class BitacoraListView(APIView):
         super().permission_denied(request, message, code)
 
     def get(self, request):
-        filas = Bitacora.objects.select_related("usuario").order_by("id")
+        filas = Bitacora.objects.select_related("usuario").order_by("-id")[:500]
         return Response(
             [
                 {

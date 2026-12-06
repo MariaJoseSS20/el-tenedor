@@ -7,16 +7,19 @@ from django.conf import settings
 from django.contrib.auth.password_validation import validate_password
 from django.db import IntegrityError
 from rest_framework import serializers, status
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle
 from rest_framework.views import APIView
+from rest_framework_simplejwt.exceptions import InvalidToken, TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
 from config.auth_cookies import (
     CookieJWTAuthentication,
     REFRESH_COOKIE_NAME,
+    _origen_permitido,
     clear_auth_cookies,
     set_auth_cookies,
 )
@@ -52,9 +55,14 @@ class ThrottledTokenRefreshView(TokenRefreshView):
         if not data.get("refresh"):
             cookie_refresh = request.COOKIES.get(REFRESH_COOKIE_NAME)
             if cookie_refresh:
+                if not _origen_permitido(request):
+                    raise PermissionDenied("Origen no autorizado para refrescar sesión.")
                 data["refresh"] = cookie_refresh
         serializer = self.get_serializer(data=data)
-        serializer.is_valid(raise_exception=True)
+        try:
+            serializer.is_valid(raise_exception=True)
+        except TokenError as exc:
+            raise InvalidToken(exc.args[0]) from exc
         response = Response(serializer.validated_data, status=status.HTTP_200_OK)
         set_auth_cookies(
             response,
@@ -65,12 +73,24 @@ class ThrottledTokenRefreshView(TokenRefreshView):
 
 
 class LogoutView(APIView):
-    """POST /api/logout/ — borra las cookies HttpOnly de sesión."""
+    """POST /api/logout/ — revoca el refresh token y borra las cookies HttpOnly de sesión."""
 
     permission_classes = [AllowAny]
     authentication_classes = []
 
     def post(self, request):
+        cookie_refresh = request.COOKIES.get(REFRESH_COOKIE_NAME)
+        if cookie_refresh and not _origen_permitido(request):
+            raise PermissionDenied("Origen no autorizado para cerrar sesión.")
+        raw_refresh = (
+            (request.data.get("refresh") if isinstance(request.data, dict) else None)
+            or cookie_refresh
+        )
+        if raw_refresh:
+            try:
+                RefreshToken(raw_refresh).blacklist()
+            except TokenError:
+                pass
         response = Response({"detail": "Sesión cerrada."}, status=status.HTTP_200_OK)
         clear_auth_cookies(response)
         return response

@@ -341,6 +341,8 @@ class ComandaCreateView(APIView):
                 for linea in lineas
             ],
         }
+        if modalidad == Venta.TipoEntrega.DELIVERY and request.data.get("zona_delivery") is not None:
+            payload["zona_delivery"] = request.data.get("zona_delivery")
         serializer = VentaSerializer(data=payload, context={"request": request})
         serializer.is_valid(raise_exception=True)
         venta = serializer.save()

@@ -26,7 +26,7 @@ from ..services_caja import (
     semana_de,
     totales_caja_para_fecha,
 )
-from ..turnos import resumen_dia, resumen_gastos_dia
+from ..turnos import resumen_dia, resumen_gastos_dia, resumen_turno
 from .comun import direccion_ip, parse_fecha_query
 
 
@@ -60,18 +60,19 @@ class CajaDiariaViewSet(
             return CajaDiariaCierreSerializer
         return CajaDiariaSerializer
 
+    @transaction.atomic
     def create(self, request, *args, **kwargs):
         serializer = CajaDiariaCierreSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         fecha = serializer.validated_data["fecha"]
 
-        if CajaDiaria.objects.filter(fecha=fecha).exists():
+        if CajaDiaria.objects.select_for_update().filter(fecha=fecha).exists():
             return Response(
                 {"detail": f"Ya existe un cierre de caja para {fecha}."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        if TurnoCaja.objects.filter(fecha=fecha, estado=TurnoCaja.Estado.ABIERTO).exists():
+        if TurnoCaja.objects.select_for_update().filter(fecha=fecha, estado=TurnoCaja.Estado.ABIERTO).exists():
             return Response(
                 {"detail": "Hay un turno abierto. Ciérrelo antes de cerrar el día."},
                 status=status.HTTP_400_BAD_REQUEST,
@@ -207,14 +208,16 @@ class EgresoViewSet(
         hoy = timezone.localtime(ahora).date()
         with transaction.atomic():
             # Bloquea el turno abierto del día (si existe) para serializar egresos concurrentes
-            # y sumar su fondo inicial al efectivo físicamente disponible en caja.
+            # y calcular el efectivo físicamente disponible en el turno vigente.
             turno_abierto = (
                 TurnoCaja.objects.select_for_update()
                 .filter(fecha=hoy, estado=TurnoCaja.Estado.ABIERTO)
                 .first()
             )
-            fondo_inicial = turno_abierto.fondo_inicial if turno_abierto else Decimal("0.00")
-            disponible = totales_caja_para_fecha(hoy)["efectivo_en_caja"] + fondo_inicial
+            if turno_abierto is not None:
+                disponible = resumen_turno(turno_abierto)["efectivo_esperado"]
+            else:
+                disponible = totales_caja_para_fecha(hoy)["efectivo_en_caja"]
             if monto > disponible:
                 return Response(
                     {

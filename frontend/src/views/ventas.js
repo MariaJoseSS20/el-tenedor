@@ -48,7 +48,9 @@ export function renderVentaDetalleModal() {
     )
     .join("");
 
-  const canAnular = state.user?.rol === "administrador" && v.estado === "completada";
+  const canAnular =
+    ["administrador", "copropietario"].includes(state.user?.rol) &&
+    v.estado === "completada";
 
   return `
     <div class="pedido-overlay" id="detalle-overlay" role="dialog" aria-modal="true">
