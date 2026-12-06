@@ -31,7 +31,6 @@ import {
   tarjetaArmaTuRoll,
 } from "./rolls.js";
 import {
-  NOMBRE_FURAY,
   emptyGohanConfig,
   esGohan,
   esProductoOcultoGohan,
