@@ -6,6 +6,7 @@ from django.db.models import Q
 from django.contrib.auth.admin import UserAdmin
 
 from .models import (
+    Cliente,
     IngredientePreparacion,
     MovimientoInventario,
     CajaDiaria,
@@ -402,3 +403,16 @@ InventarioAdmin.inlines = [IngredientePreparacionInline]
 class PorcionArmableAdmin(admin.ModelAdmin):
     list_display = ("componente", "insumo", "peso_kg")
     search_fields = ("componente", "insumo__nombre")
+
+
+@admin.register(Cliente)
+class ClienteAdmin(admin.ModelAdmin):
+    """Clientes de la página de pedidos. La contraseña nunca se muestra."""
+
+    list_display = ("email", "nombre", "apellidos", "telefono", "creado_en", "ultimo_ingreso")
+    search_fields = ("email", "nombre", "apellidos", "telefono")
+    readonly_fields = (
+        "email", "acepta_privacidad_en", "version_privacidad", "creado_en",
+        "actualizado_en", "ultimo_ingreso",
+    )
+    exclude = ("password", "version_sesion")

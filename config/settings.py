@@ -10,6 +10,7 @@ import sys
 from datetime import timedelta
 from pathlib import Path
 
+from corsheaders.defaults import default_headers as cors_default_headers
 from django.core.exceptions import ImproperlyConfigured
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -195,6 +196,7 @@ REST_FRAMEWORK = {
         "user": "120/minute",
         "login": "10/minute",
         "pedidos": "10/minute",
+        "clientes": "10/minute",
     },
     # En producción (detrás de proxy inverso como Render) evitar spoofing de X-Forwarded-For.
     "NUM_PROXIES": int(os.environ.get("NUM_PROXIES", "0" if DEBUG else "1")),
@@ -217,6 +219,8 @@ _cors = os.environ.get(
 )
 CORS_ALLOWED_ORIGINS = [o.strip() for o in _cors.split(",") if o.strip()]
 CORS_ALLOW_CREDENTIALS = True
+# Cabecera de respaldo de la sesión de clientes de la página de pedidos (pos/clientes.py).
+CORS_ALLOW_HEADERS = (*cors_default_headers, "x-cliente-sesion")
 # En desarrollo local se puede abrir; en producción se usa la lista.
 CORS_ALLOW_ALL_ORIGINS = env_bool("CORS_ALLOW_ALL_ORIGINS", DEBUG)
 
@@ -241,7 +245,22 @@ if not DEBUG:
     SECURE_HSTS_INCLUDE_SUBDOMAINS = True
     SECURE_HSTS_PRELOAD = True
 
-EMAIL_BACKEND = "django.core.mail.backends.console.EmailBackend"
+# Correo (recuperación de contraseña de los clientes de la página web).
+# Sin EMAIL_HOST los correos se muestran en la consola (desarrollo).
+# Con un servicio SMTP (por ejemplo Brevo o SendGrid) se envían de verdad.
+EMAIL_HOST = os.environ.get("EMAIL_HOST", "").strip()
+if EMAIL_HOST:
+    EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
+    EMAIL_PORT = int(os.environ.get("EMAIL_PORT", "587"))
+    EMAIL_HOST_USER = os.environ.get("EMAIL_HOST_USER", "").strip()
+    EMAIL_HOST_PASSWORD = os.environ.get("EMAIL_HOST_PASSWORD", "").strip()
+    EMAIL_USE_TLS = env_bool("EMAIL_USE_TLS", True)
+    EMAIL_TIMEOUT = 10
+else:
+    EMAIL_BACKEND = "django.core.mail.backends.console.EmailBackend"
+DEFAULT_FROM_EMAIL = os.environ.get(
+    "DEFAULT_FROM_EMAIL", "El Tenedor <no-responder@localhost>"
+).strip()
 
 # Usuarios demo en seed_menu (solo local o primer deploy explícito).
 SEED_DEMO_USERS = env_bool("SEED_DEMO_USERS", DEBUG)

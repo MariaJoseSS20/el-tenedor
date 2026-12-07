@@ -1174,6 +1174,14 @@ class Pedido(models.Model):
         related_name="pedidos_cancelados",
     )
     cancelado_en = models.DateTimeField(null=True, blank=True)
+    cliente = models.ForeignKey(
+        "Cliente",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="pedidos",
+        help_text="Cuenta del cliente que hizo el pedido desde la página web (si inició sesión).",
+    )
 
     creado_en = models.DateTimeField(auto_now_add=True)
 
@@ -1417,3 +1425,78 @@ class MovimientoInventario(models.Model):
     def __str__(self):
         valor = f"{self.peso_kg} kg" if self.peso_kg is not None else f"{self.cantidad} u"
         return f"{self.get_tipo_display()} · {self.insumo.nombre} · {valor}"
+
+
+class Cliente(models.Model):
+    """
+    Cuenta de un cliente de la página de pedidos web.
+
+    No tiene relación con el personal del local ni con el POS: es una tabla
+    aparte, con su propio inicio de sesión (cookie firmada, ver
+    pos/clientes.py). Un cliente nunca puede entrar al POS.
+    """
+
+    VERSION_PRIVACIDAD = "2026-12"
+
+    email = models.EmailField(unique=True)
+    password = models.CharField(max_length=128)
+    nombre = models.CharField(max_length=60)
+    apellidos = models.CharField(max_length=80)
+    telefono = models.CharField(max_length=30)
+    direccion = models.CharField(max_length=255, blank=True, default="")
+    rut = models.CharField(
+        max_length=12,
+        blank=True,
+        default="",
+        help_text="Opcional, solo para quien necesita factura. Formato 12345678-9.",
+    )
+    acepta_privacidad_en = models.DateTimeField(
+        help_text="Cuándo aceptó la política de privacidad al crear la cuenta.",
+    )
+    version_privacidad = models.CharField(max_length=20, default=VERSION_PRIVACIDAD)
+    version_sesion = models.PositiveIntegerField(
+        default=1,
+        help_text="Sube al cambiar la contraseña: cierra las sesiones abiertas.",
+    )
+    ultimo_ingreso = models.DateTimeField(null=True, blank=True)
+    creado_en = models.DateTimeField(auto_now_add=True)
+    actualizado_en = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-creado_en"]
+        verbose_name = "cliente web"
+        verbose_name_plural = "clientes web"
+
+    def __str__(self):
+        return f"{self.nombre} {self.apellidos} <{self.email}>"
+
+    @property
+    def nombre_completo(self) -> str:
+        return f"{self.nombre} {self.apellidos}".strip()
+
+    def set_password(self, raw_password: str) -> None:
+        from django.contrib.auth.hashers import make_password
+
+        self.password = make_password(raw_password)
+
+    def check_password(self, raw_password: str) -> bool:
+        from django.contrib.auth.hashers import check_password
+
+        return check_password(raw_password, self.password)
+
+
+class RecuperacionClaveCliente(models.Model):
+    """Enlace de un solo uso para que un cliente restablezca su contraseña."""
+
+    cliente = models.ForeignKey(
+        Cliente, on_delete=models.CASCADE, related_name="recuperaciones",
+    )
+    token_hash = models.CharField(max_length=64, unique=True)
+    expira_en = models.DateTimeField()
+    usado_en = models.DateTimeField(null=True, blank=True)
+    creado_en = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-creado_en"]
+        verbose_name = "recuperación de contraseña de cliente"
+        verbose_name_plural = "recuperaciones de contraseña de clientes"

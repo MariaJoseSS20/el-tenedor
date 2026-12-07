@@ -3626,3 +3626,249 @@ p.promo-descripcion,
 #productos-sin-descuento summary { cursor: pointer; color: #6b4b00; }
 .sin-descuento-lista { margin: 10px 0 0; padding-left: 18px; columns: 2 320px; }
 .sin-descuento-lista li { margin: 4px 0; break-inside: avoid; }
+
+/* ===== Cuenta del cliente (página de pedidos) ===== */
+.pedir-cuenta-btn {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  border: 2px solid var(--navy);
+  background: #fff;
+  color: var(--navy);
+  border-radius: 16px;
+  padding: 6px 12px;
+  cursor: pointer;
+  font: inherit;
+  max-width: 150px;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.pedir-cuenta-btn span {
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  opacity: 0.75;
+}
+
+.pedir-cuenta-btn strong {
+  font-size: 0.92rem;
+  font-weight: 800;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pedir-cuenta-btn:hover,
+.pedir-cuenta-btn.is-on {
+  background: var(--navy);
+  color: #fff;
+}
+
+.pedir-cuenta-btn:focus-visible,
+.cuenta-link:focus-visible,
+.cuenta-nav button:focus-visible {
+  outline: 3px solid var(--red);
+  outline-offset: 2px;
+}
+
+.cuenta-modal {
+  width: min(100%, 480px);
+}
+
+.cuenta-dos {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 10px;
+}
+
+@media (max-width: 420px) {
+  .cuenta-dos {
+    grid-template-columns: 1fr;
+  }
+}
+
+.cuenta-ayuda {
+  color: rgba(26, 26, 75, 0.6) !important;
+}
+
+.cuenta-check {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  margin: 4px 0 14px;
+  font-size: 0.9rem;
+  line-height: 1.4;
+  color: var(--navy);
+}
+
+.cuenta-check input {
+  width: 20px;
+  height: 20px;
+  margin-top: 1px;
+  flex: none;
+  accent-color: var(--navy);
+}
+
+.cuenta-links {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 14px 0 0;
+}
+
+.cuenta-link {
+  border: 0;
+  background: none;
+  padding: 4px 0;
+  font: inherit;
+  font-weight: 700;
+  color: var(--navy);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.cuenta-link.is-peligro {
+  color: #b0151b;
+}
+
+.cuenta-error,
+.cuenta-aviso {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  font-size: 0.9rem;
+  line-height: 1.35;
+}
+
+.cuenta-error {
+  background: #fde8e9;
+  color: #9f1218;
+}
+
+.cuenta-aviso {
+  background: #e7f6ee;
+  color: #14532d;
+}
+
+.cuenta-btn-peligro {
+  background: #b0151b !important;
+}
+
+.cuenta-nav {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 14px;
+  background: rgba(26, 26, 75, 0.06);
+  border-radius: 999px;
+  padding: 4px;
+}
+
+.cuenta-nav button {
+  flex: 1;
+  border: 0;
+  background: transparent;
+  color: var(--navy);
+  font: inherit;
+  font-weight: 800;
+  font-size: 0.88rem;
+  padding: 9px 12px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.cuenta-nav button.is-on {
+  background: var(--navy);
+  color: #fff;
+}
+
+.cuenta-pedidos {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+
+.cuenta-pedido {
+  background: #fff;
+  border: 1px solid rgba(26, 26, 75, 0.1);
+  border-radius: 16px;
+  padding: 12px 14px;
+}
+
+.cuenta-pedido header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 0;
+  border: 0;
+}
+
+.cuenta-pedido header small {
+  display: block;
+  margin-top: 2px;
+  color: rgba(26, 26, 75, 0.6);
+  font-size: 0.8rem;
+}
+
+.cuenta-estado {
+  flex: none;
+  font-size: 0.75rem;
+  font-weight: 800;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(26, 26, 75, 0.08);
+  color: var(--navy);
+}
+
+.cuenta-estado.is-espera {
+  background: #fff4d6;
+  color: #7a5200;
+}
+
+.cuenta-estado.is-ok {
+  background: #e7f6ee;
+  color: #14532d;
+}
+
+.cuenta-estado.is-mal {
+  background: #fde8e9;
+  color: #9f1218;
+}
+
+.cuenta-pedido-msg,
+.cuenta-pedido-items {
+  margin: 8px 0 0;
+  font-size: 0.88rem;
+  line-height: 1.4;
+  color: rgba(26, 26, 75, 0.75);
+}
+
+.cuenta-pedido-total {
+  margin: 8px 0 0;
+  text-align: right;
+  color: var(--navy);
+}
+
+.cuenta-privacidad p {
+  margin: 0 0 10px;
+  font-size: 0.9rem;
+  line-height: 1.45;
+  color: rgba(26, 26, 75, 0.8);
+}
+
+@media (max-width: 480px) {
+  .pedir-cuenta-btn {
+    padding: 6px 10px;
+    max-width: 110px;
+  }
+
+  .pedir-cuenta-btn span {
+    display: none;
+  }
+}
