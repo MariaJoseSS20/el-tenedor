@@ -312,6 +312,25 @@ select {
   color: var(--red);
 }
 
+.pill-btn {
+  cursor: pointer;
+  font-family: inherit;
+  min-height: 32px;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.pill-btn:hover,
+.pill-btn.active {
+  background: var(--navy);
+  border-color: var(--navy);
+  color: var(--white);
+}
+
+.pill-btn:focus-visible {
+  outline: 3px solid var(--red);
+  outline-offset: 2px;
+}
+
 .nav {
   display: flex;
   gap: 8px;

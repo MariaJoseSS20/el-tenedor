@@ -593,6 +593,7 @@ function shell(content) {
           </span>
           <span class="pill">Cola: ${state.pending}</span>
           <span class="pill">${escapeHtml(state.user?.username)} · ${escapeHtml(state.user?.rol)}</span>
+          ${isAdmin ? `<button type="button" data-view="usuarios" class="pill pill-btn ${state.view === "usuarios" ? "active" : ""}" title="Crear, editar y desactivar usuarios">Usuarios</button>` : ""}
           <button class="btn btn-mint" id="btn-sync" type="button" ${state.online ? "" : "disabled"}>Sincronizar</button>
           <button class="btn btn-ghost" id="btn-logout" type="button">Salir</button>
         </div>
@@ -622,7 +623,6 @@ function shell(content) {
           <button data-view="horario" class="${state.view === "horario" ? "active" : ""}">Horario</button>
           <button data-view="caja" class="${state.view === "caja" ? "active" : ""}">Caja</button>
           <button data-view="reportes" class="${state.view === "reportes" ? "active" : ""}">Reportes</button>
-          <button data-view="usuarios" class="${state.view === "usuarios" ? "active" : ""}">Usuarios</button>
         `
             : ""
         }
