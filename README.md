@@ -69,6 +69,10 @@ Prefijo oficial: **`/api/v1/`**. Las mismas rutas responden también en `/api/` 
 | GET | `/api/v1/pedidos/` | Cajero y admin. Pedidos pagados |
 | POST | `/api/v1/pedidos/{id}/recibir/` | Cajero y admin |
 | GET/POST | `/api/v1/pedidos/retorno/` | Retorno de Webpay |
+| POST | `/api/v1/clientes/registro/` · `ingresar/` · `salir/` | Público. Cuentas de clientes de la página de pedidos (no son usuarios del POS) |
+| GET/PATCH/DELETE | `/api/v1/clientes/yo/` | Cliente con sesión. Sus datos; DELETE borra la cuenta (pide la contraseña) |
+| GET | `/api/v1/clientes/pedidos/` | Cliente con sesión. Sus pedidos con el estado de cada uno |
+| POST | `/api/v1/clientes/recuperar/` · `restablecer/` | Público. Correo con enlace de un solo uso (60 min) para cambiar la contraseña |
 | GET/POST/PUT/PATCH/DELETE | `/api/v1/productos/` | Lectura: autenticados. Escritura: admin. Paginado |
 | GET/POST/PUT/PATCH/DELETE | `/api/v1/inventario/` | Lectura: autenticados. Escritura: admin. Paginado |
 | GET/POST | `/api/v1/ventas/` | Cajero y admin. Listado paginado |

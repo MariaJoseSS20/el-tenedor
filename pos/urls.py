@@ -5,6 +5,16 @@ Rutas de la app POS — El Tenedor.
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
+from .clientes import (
+    IngresoClienteView,
+    MisPedidosClienteView,
+    PerfilClienteView,
+    RecuperarClaveClienteView,
+    RegistroClienteView,
+    RestablecerClaveClienteView,
+    SalidaClienteView,
+)
+
 from .views import (
     BitacoraListView,
     CajaDiariaViewSet,
@@ -61,5 +71,13 @@ urlpatterns = [
     path("comandas/", ComandaCreateView.as_view(), name="comanda-create"),
     path("comandas/<int:pk>/", ComandaDetailView.as_view(), name="comanda-detail"),
     path("bitacora/", BitacoraListView.as_view(), name="bitacora"),
+    # Cuentas de clientes de la página de pedidos (no son usuarios del POS).
+    path("clientes/registro/", RegistroClienteView.as_view(), name="cliente-registro"),
+    path("clientes/ingresar/", IngresoClienteView.as_view(), name="cliente-ingresar"),
+    path("clientes/salir/", SalidaClienteView.as_view(), name="cliente-salir"),
+    path("clientes/yo/", PerfilClienteView.as_view(), name="cliente-yo"),
+    path("clientes/pedidos/", MisPedidosClienteView.as_view(), name="cliente-pedidos"),
+    path("clientes/recuperar/", RecuperarClaveClienteView.as_view(), name="cliente-recuperar"),
+    path("clientes/restablecer/", RestablecerClaveClienteView.as_view(), name="cliente-restablecer"),
     path("", include(router.urls)),
 ]

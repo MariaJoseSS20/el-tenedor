@@ -1,0 +1,521 @@
+/**
+ * Cuenta del cliente en la página de pedidos (pedir.html).
+ *
+ * Nada que ver con el POS: el cliente tiene su propia sesión (cookie del
+ * servidor) y sus propias rutas (/api/clientes/...). Aquí: botón «Ingresar»,
+ * registro con consentimiento, ingreso, recuperar contraseña, «Mis pedidos»
+ * y «Mis datos».
+ */
+
+import { escapeHtml } from "./dom.js";
+import { money } from "./shared/format.js";
+
+const rawBase = import.meta.env.VITE_API_URL || "";
+const API_BASE = String(rawBase).replace(/\/$/, "");
+
+// Respaldo de la sesión para navegadores que bloquean cookies entre sitios
+// (Safari en iPhone). El servidor acepta la cookie o esta cabecera.
+const CLAVE_SESION = "el_tenedor_cliente_sesion";
+
+function leerSesionGuardada() {
+  try {
+    return localStorage.getItem(CLAVE_SESION) || "";
+  } catch {
+    return "";
+  }
+}
+
+function guardarSesion(valor) {
+  try {
+    if (valor) localStorage.setItem(CLAVE_SESION, valor);
+    else localStorage.removeItem(CLAVE_SESION);
+  } catch {
+    /* modo privado: queda solo la cookie */
+  }
+}
+
+/** Cabeceras con la sesión del cliente, para cualquier petición de la página. */
+export function cabecerasSesionCliente() {
+  const sesion = leerSesionGuardada();
+  return sesion ? { "X-Cliente-Sesion": sesion } : {};
+}
+
+/** Quita la sesión del objeto que devuelve el servidor y la guarda aparte. */
+function conSesion(data) {
+  if (data && typeof data === "object" && "sesion" in data) {
+    guardarSesion(data.sesion);
+    const { sesion: _omitida, ...resto } = data;
+    return resto;
+  }
+  return data;
+}
+
+export const cuenta = {
+  cliente: null,
+  /** null | "ingresar" | "registro" | "recuperar" | "restablecer" | "pedidos" | "datos" | "privacidad" | "borrar" */
+  panel: null,
+  volverA: null,
+  cargando: false,
+  error: "",
+  aviso: "",
+  pedidos: [],
+  tokenRecuperar: "",
+  /** Datos escritos en el registro, para no perderlos al ver la política de privacidad. */
+  borrador: {},
+};
+
+const ESTADOS = {
+  por_aceptar: ["Por confirmar", "is-espera"],
+  esperando_pago: ["Esperando pago", "is-espera"],
+  aceptado: ["En preparación", "is-ok"],
+  entregado: ["Entregado", "is-ok"],
+  cancelado: ["Cancelado", "is-mal"],
+  rechazado: ["No realizado", "is-mal"],
+};
+
+async function clienteFetch(path, { method = "GET", body } = {}) {
+  const res = await fetch(`${API_BASE}${path}`, {
+    method,
+    credentials: "include",
+    headers: { ...(body ? { "Content-Type": "application/json" } : {}), ...cabecerasSesionCliente() },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (res.status === 204) return null;
+  const text = await res.text();
+  let data = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = text;
+  }
+  if (!res.ok) {
+    if (res.status === 401) guardarSesion("");
+    const err = new Error(mensajeDeError(res, data));
+    err.status = res.status;
+    throw err;
+  }
+  return conSesion(data);
+}
+
+function mensajeDeError(res, data) {
+  if (res.status === 429) return "Hay muchos intentos seguidos. Espera un minuto e intenta de nuevo.";
+  if (data && typeof data === "object") {
+    if (typeof data.detail === "string") return data.detail;
+    const partes = Object.values(data).flat().filter((v) => typeof v === "string");
+    if (partes.length) return partes.join(" ");
+  }
+  return "No pudimos conectar con el local. Revisa tu internet e intenta nuevamente.";
+}
+
+/** Al abrir la página: ¿hay sesión? ¿viene un enlace para cambiar la contraseña? */
+export async function iniciarCuenta(render) {
+  const params = new URLSearchParams(window.location.search);
+  const token = params.get("recuperar");
+  if (token) {
+    cuenta.tokenRecuperar = token;
+    cuenta.panel = "restablecer";
+    params.delete("recuperar");
+    const resto = params.toString();
+    window.history.replaceState({}, "", window.location.pathname + (resto ? `?${resto}` : ""));
+  }
+  try {
+    cuenta.cliente = await clienteFetch("/api/clientes/yo/");
+  } catch {
+    cuenta.cliente = null;
+  }
+  render();
+}
+
+function abrir(panel, render) {
+  cuenta.panel = panel;
+  cuenta.error = "";
+  cuenta.aviso = "";
+  render();
+  if (panel === "pedidos") cargarPedidos(render);
+  setTimeout(() => document.querySelector("#cuenta-overlay input:not([type=checkbox])")?.focus(), 0);
+}
+
+function cerrar(render) {
+  cuenta.panel = null;
+  cuenta.error = "";
+  cuenta.aviso = "";
+  cuenta.volverA = null;
+  render();
+}
+
+async function cargarPedidos(render) {
+  cuenta.cargando = true;
+  render();
+  try {
+    cuenta.pedidos = await clienteFetch("/api/clientes/pedidos/");
+    cuenta.error = "";
+  } catch (e) {
+    if (e.status === 401) cuenta.cliente = null;
+    cuenta.error = e.message;
+  }
+  cuenta.cargando = false;
+  render();
+}
+
+// ---------------------------------------------------------------------------
+// Botón del encabezado
+// ---------------------------------------------------------------------------
+
+export function renderBotonCuenta() {
+  if (cuenta.cliente) {
+    return `<button type="button" class="pedir-cuenta-btn is-on" id="btn-cuenta" aria-haspopup="dialog">
+      <span>Mi cuenta</span><strong>${escapeHtml(cuenta.cliente.nombre)}</strong>
+    </button>`;
+  }
+  return `<button type="button" class="pedir-cuenta-btn" id="btn-cuenta" aria-haspopup="dialog">
+    <span>Cuenta</span><strong>Ingresar</strong>
+  </button>`;
+}
+
+// ---------------------------------------------------------------------------
+// Ventana de la cuenta
+// ---------------------------------------------------------------------------
+
+function campo(id, etiqueta, { tipo = "text", valor = "", auto = "", extra = "", ayuda = "" } = {}) {
+  return `<div class="pedir-field">
+    <label for="${id}">${etiqueta}</label>
+    <input id="${id}" name="${id}" type="${tipo}" value="${escapeHtml(valor)}" ${auto ? `autocomplete="${auto}"` : ""} ${extra} />
+    ${ayuda ? `<small class="cuenta-ayuda">${ayuda}</small>` : ""}
+  </div>`;
+}
+
+function avisos() {
+  return `${cuenta.error ? `<p class="cuenta-error" role="alert">${escapeHtml(cuenta.error)}</p>` : ""}
+    ${cuenta.aviso ? `<p class="cuenta-aviso" role="status">${escapeHtml(cuenta.aviso)}</p>` : ""}`;
+}
+
+function boton(texto) {
+  return `<button type="submit" class="pedir-btn-primary" ${cuenta.cargando ? "disabled" : ""}>${cuenta.cargando ? "Un momento…" : texto}</button>`;
+}
+
+function panelIngresar() {
+  return {
+    titulo: "Ingresar",
+    cuerpo: `<form id="form-cuenta" data-accion="ingresar" novalidate>
+      ${campo("c-email", "Correo", { tipo: "email", auto: "email", extra: "required" })}
+      ${campo("c-password", "Contraseña", { tipo: "password", auto: "current-password", extra: "required" })}
+      ${avisos()}
+      ${boton("Ingresar")}
+      <p class="cuenta-links">
+        <button type="button" class="cuenta-link" data-cuenta-ir="recuperar">Olvidé mi contraseña</button>
+        <button type="button" class="cuenta-link" data-cuenta-ir="registro">Crear una cuenta</button>
+      </p>
+    </form>`,
+  };
+}
+
+function panelRegistro() {
+  const b = cuenta.borrador;
+  return {
+    titulo: "Crear cuenta",
+    cuerpo: `<form id="form-cuenta" data-accion="registro" novalidate>
+      <p class="pedir-modal-note">Con tu cuenta pides más rápido y ves el estado de todos tus pedidos.</p>
+      ${campo("c-email", "Correo", { tipo: "email", valor: b.email, auto: "email", extra: "required" })}
+      ${campo("c-password", "Contraseña", { tipo: "password", auto: "new-password", extra: 'required minlength="8"', ayuda: "Mínimo 8 caracteres. No puede ser solo números." })}
+      <div class="cuenta-dos">
+        ${campo("c-nombre", "Nombre", { valor: b.nombre, auto: "given-name", extra: "required" })}
+        ${campo("c-apellidos", "Apellidos", { valor: b.apellidos, auto: "family-name", extra: "required" })}
+      </div>
+      ${campo("c-telefono", "Teléfono", { tipo: "tel", valor: b.telefono, auto: "tel", extra: 'required inputmode="tel" placeholder="+56 9 …"' })}
+      ${campo("c-direccion", "Dirección para delivery (opcional)", { valor: b.direccion, auto: "street-address", extra: 'placeholder="Calle, número, depto…"' })}
+      ${campo("c-rut", "RUT (opcional, solo si necesitas factura)", { valor: b.rut, extra: 'placeholder="12.345.678-9"' })}
+      <label class="cuenta-check">
+        <input type="checkbox" id="c-acepta" ${b.acepta ? "checked" : ""} />
+        <span>Acepto la <button type="button" class="cuenta-link" data-cuenta-ir="privacidad">política de privacidad</button> y que El Tenedor use mis datos para preparar y entregar mis pedidos.</span>
+      </label>
+      ${avisos()}
+      ${boton("Crear cuenta")}
+      <p class="cuenta-links"><button type="button" class="cuenta-link" data-cuenta-ir="ingresar">Ya tengo cuenta</button></p>
+    </form>`,
+  };
+}
+
+function panelRecuperar() {
+  return {
+    titulo: "Recuperar contraseña",
+    cuerpo: `<form id="form-cuenta" data-accion="recuperar" novalidate>
+      <p class="pedir-modal-note">Escribe el correo de tu cuenta y te enviaremos un enlace para crear una contraseña nueva. El enlace dura 60 minutos.</p>
+      ${campo("c-email", "Correo", { tipo: "email", auto: "email", extra: "required" })}
+      ${avisos()}
+      ${boton("Enviar enlace")}
+      <p class="cuenta-links"><button type="button" class="cuenta-link" data-cuenta-ir="ingresar">Volver a ingresar</button></p>
+    </form>`,
+  };
+}
+
+function panelRestablecer() {
+  return {
+    titulo: "Nueva contraseña",
+    cuerpo: `<form id="form-cuenta" data-accion="restablecer" novalidate>
+      ${campo("c-password", "Contraseña nueva", { tipo: "password", auto: "new-password", extra: 'required minlength="8"', ayuda: "Mínimo 8 caracteres. No puede ser solo números." })}
+      ${campo("c-password2", "Repite la contraseña", { tipo: "password", auto: "new-password", extra: 'required minlength="8"' })}
+      ${avisos()}
+      ${boton("Guardar contraseña")}
+    </form>`,
+  };
+}
+
+function panelPedidos() {
+  let lista;
+  if (cuenta.cargando && !cuenta.pedidos.length) {
+    lista = `<p class="pedir-modal-note">Cargando tus pedidos…</p>`;
+  } else if (!cuenta.pedidos.length) {
+    lista = `<p class="pedir-modal-note">Todavía no tienes pedidos con esta cuenta.</p>`;
+  } else {
+    lista = cuenta.pedidos
+      .map((p) => {
+        const [etiqueta, tono] = ESTADOS[p.estado] || [p.titulo, ""];
+        const fecha = new Date(p.creado_en).toLocaleString("es-CL", { dateStyle: "medium", timeStyle: "short" });
+        const productos = p.detalles
+          .map((d) => `${d.cantidad} × ${escapeHtml(d.producto)}`)
+          .join("<br>");
+        return `<article class="cuenta-pedido">
+          <header>
+            <div><strong>Pedido #${p.id}</strong><small>${escapeHtml(fecha)} · ${p.tipo_entrega === "delivery" ? "Delivery" : "Retiro"}</small></div>
+            <span class="cuenta-estado ${tono}">${escapeHtml(etiqueta)}</span>
+          </header>
+          <p class="cuenta-pedido-msg">${escapeHtml(p.mensaje)}</p>
+          <p class="cuenta-pedido-items">${productos}</p>
+          <p class="cuenta-pedido-total">Total <strong>${money(p.total)}</strong></p>
+        </article>`;
+      })
+      .join("");
+  }
+  return {
+    titulo: "Mis pedidos",
+    cuerpo: `${navCuenta("pedidos")}
+      ${avisos()}
+      <div class="cuenta-pedidos">${lista}</div>
+      <button type="button" class="pedir-btn-tienda" id="btn-cuenta-actualizar" ${cuenta.cargando ? "disabled" : ""}>Actualizar estados</button>`,
+  };
+}
+
+function panelDatos() {
+  const c = cuenta.cliente || {};
+  return {
+    titulo: "Mis datos",
+    cuerpo: `${navCuenta("datos")}
+      <form id="form-cuenta" data-accion="datos" novalidate>
+        ${campo("c-email", "Correo", { tipo: "email", valor: c.email, extra: "disabled" })}
+        <div class="cuenta-dos">
+          ${campo("c-nombre", "Nombre", { valor: c.nombre, auto: "given-name", extra: "required" })}
+          ${campo("c-apellidos", "Apellidos", { valor: c.apellidos, auto: "family-name", extra: "required" })}
+        </div>
+        ${campo("c-telefono", "Teléfono", { tipo: "tel", valor: c.telefono, auto: "tel", extra: "required" })}
+        ${campo("c-direccion", "Dirección para delivery", { valor: c.direccion, auto: "street-address" })}
+        ${campo("c-rut", "RUT (opcional, para factura)", { valor: c.rut })}
+        ${avisos()}
+        ${boton("Guardar cambios")}
+      </form>
+      <p class="cuenta-links">
+        <button type="button" class="cuenta-link" id="btn-cuenta-salir">Cerrar sesión</button>
+        <button type="button" class="cuenta-link is-peligro" data-cuenta-ir="borrar">Eliminar mi cuenta</button>
+      </p>`,
+  };
+}
+
+function panelBorrar() {
+  return {
+    titulo: "Eliminar mi cuenta",
+    cuerpo: `<form id="form-cuenta" data-accion="borrar" novalidate>
+      <p class="pedir-modal-note">Se borran tu cuenta y tus datos personales. Los pedidos que ya hiciste quedan en el registro del local, sin tu cuenta, porque el local debe conservar sus ventas. Esto no se puede deshacer.</p>
+      ${campo("c-password", "Escribe tu contraseña para confirmar", { tipo: "password", auto: "current-password", extra: "required" })}
+      ${avisos()}
+      <button type="submit" class="pedir-btn-primary cuenta-btn-peligro" ${cuenta.cargando ? "disabled" : ""}>Eliminar mi cuenta</button>
+      <p class="cuenta-links"><button type="button" class="cuenta-link" data-cuenta-ir="datos">Volver</button></p>
+    </form>`,
+  };
+}
+
+function panelPrivacidad() {
+  return {
+    titulo: "Política de privacidad",
+    cuerpo: `<div class="cuenta-privacidad">
+      <p><strong>Quién trata tus datos:</strong> El Tenedor — General del Canto, Calle General Estanislao del Canto 326, Punta Arenas. Contacto: WhatsApp +56 9 5433 2805.</p>
+      <p><strong>Qué datos pedimos:</strong> correo, nombre, apellidos, teléfono y, si quieres, dirección para delivery y RUT para factura.</p>
+      <p><strong>Para qué:</strong> crear tu cuenta, preparar y entregar tus pedidos, mostrarte su estado y ayudarte a recuperar tu contraseña. No los usamos para publicidad ni los vendemos.</p>
+      <p><strong>Con quién se comparten:</strong> solo con quien es necesario para tu pedido: el servicio de pago (Webpay de Transbank) cuando pagas en línea y el servicio que envía los correos de recuperación.</p>
+      <p><strong>Cuánto tiempo:</strong> mientras tengas tu cuenta. Si la eliminas, borramos tus datos personales; los pedidos quedan sin tu cuenta, porque el local debe conservar sus ventas.</p>
+      <p><strong>Tus derechos:</strong> puedes ver y corregir tus datos en «Mis datos», eliminar tu cuenta cuando quieras, y pedirnos acceso, oposición o portabilidad escribiéndonos por WhatsApp. Te respondemos según la Ley N° 19.628 sobre protección de datos personales.</p>
+      <p><strong>Base:</strong> tu consentimiento, que das al crear la cuenta y puedes retirar eliminándola.</p>
+    </div>
+    <button type="button" class="pedir-btn-primary" data-cuenta-ir="${cuenta.volverA || "registro"}">Volver</button>`,
+  };
+}
+
+function navCuenta(activo) {
+  return `<nav class="cuenta-nav" aria-label="Mi cuenta">
+    <button type="button" class="${activo === "pedidos" ? "is-on" : ""}" data-cuenta-ir="pedidos">Mis pedidos</button>
+    <button type="button" class="${activo === "datos" ? "is-on" : ""}" data-cuenta-ir="datos">Mis datos</button>
+  </nav>`;
+}
+
+const PANELES = {
+  ingresar: panelIngresar,
+  registro: panelRegistro,
+  recuperar: panelRecuperar,
+  restablecer: panelRestablecer,
+  pedidos: panelPedidos,
+  datos: panelDatos,
+  borrar: panelBorrar,
+  privacidad: panelPrivacidad,
+};
+
+export function renderPanelCuenta() {
+  const fn = PANELES[cuenta.panel];
+  if (!fn) return "";
+  const { titulo, cuerpo } = fn();
+  const kicker = cuenta.cliente ? `Hola, ${escapeHtml(cuenta.cliente.nombre)}` : "Tu cuenta en El Tenedor";
+  return `
+    <div class="pedir-modal-backdrop is-open" id="cuenta-overlay" role="dialog" aria-modal="true" aria-labelledby="cuenta-titulo">
+      <div class="pedir-modal cuenta-modal">
+        <header>
+          <div>
+            <p class="pedir-modal-kicker">${kicker}</p>
+            <h2 id="cuenta-titulo">${titulo}</h2>
+          </div>
+          <button type="button" class="pedir-icon-btn" id="btn-cerrar-cuenta" aria-label="Cerrar">×</button>
+        </header>
+        <div class="pedir-modal-body">${cuerpo}</div>
+      </div>
+    </div>`;
+}
+
+// ---------------------------------------------------------------------------
+// Eventos
+// ---------------------------------------------------------------------------
+
+const valor = (id) => (document.getElementById(id)?.value || "").trim();
+
+function guardarBorrador() {
+  if (cuenta.panel !== "registro") return;
+  cuenta.borrador = {
+    email: valor("c-email"),
+    nombre: valor("c-nombre"),
+    apellidos: valor("c-apellidos"),
+    telefono: valor("c-telefono"),
+    direccion: valor("c-direccion"),
+    rut: valor("c-rut"),
+    acepta: Boolean(document.getElementById("c-acepta")?.checked),
+  };
+}
+
+/**
+ * @param render vuelve a dibujar la página
+ * @param alIngresar(cliente) se llama cuando el cliente inicia sesión o crea su cuenta
+ */
+export function bindCuenta(render, alIngresar) {
+  document.getElementById("btn-cuenta")?.addEventListener("click", () =>
+    abrir(cuenta.cliente ? "pedidos" : "ingresar", render)
+  );
+  document.getElementById("btn-cerrar-cuenta")?.addEventListener("click", () => cerrar(render));
+  document.getElementById("cuenta-overlay")?.addEventListener("click", (e) => {
+    if (e.target.id === "cuenta-overlay") cerrar(render);
+  });
+  document.querySelectorAll("[data-cuenta-ir]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const destino = btn.dataset.cuentaIr;
+      if (destino === "privacidad") {
+        guardarBorrador();
+        cuenta.volverA = cuenta.panel;
+      }
+      abrir(destino, render);
+    });
+  });
+  document.getElementById("btn-cuenta-actualizar")?.addEventListener("click", () => cargarPedidos(render));
+  document.getElementById("btn-cuenta-salir")?.addEventListener("click", async () => {
+    try {
+      await clienteFetch("/api/clientes/salir/", { method: "POST" });
+    } catch {
+      /* la cookie igual se borra al expirar */
+    }
+    guardarSesion("");
+    cuenta.cliente = null;
+    cuenta.pedidos = [];
+    cerrar(render);
+  });
+
+  document.getElementById("form-cuenta")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (cuenta.cargando) return;
+    const accion = e.currentTarget.dataset.accion;
+    cuenta.error = "";
+    cuenta.aviso = "";
+
+    if (accion === "registro") {
+      guardarBorrador();
+      if (!cuenta.borrador.acepta) {
+        cuenta.error = "Para crear tu cuenta debes aceptar la política de privacidad.";
+        render();
+        return;
+      }
+    }
+    if (accion === "restablecer" && valor("c-password") !== valor("c-password2")) {
+      cuenta.error = "Las contraseñas no coinciden.";
+      render();
+      return;
+    }
+
+    const password = document.getElementById("c-password")?.value || "";
+    cuenta.cargando = true;
+    render();
+    try {
+      if (accion === "ingresar") {
+        cuenta.cliente = await clienteFetch("/api/clientes/ingresar/", {
+          method: "POST",
+          body: { email: valor("c-email"), password },
+        });
+        cuenta.panel = null;
+        alIngresar?.(cuenta.cliente);
+      } else if (accion === "registro") {
+        const b = cuenta.borrador;
+        cuenta.cliente = await clienteFetch("/api/clientes/registro/", {
+          method: "POST",
+          body: {
+            email: b.email, password, nombre: b.nombre, apellidos: b.apellidos,
+            telefono: b.telefono, direccion: b.direccion, rut: b.rut, acepta_privacidad: true,
+          },
+        });
+        cuenta.borrador = {};
+        cuenta.panel = null;
+        alIngresar?.(cuenta.cliente);
+      } else if (accion === "recuperar") {
+        const r = await clienteFetch("/api/clientes/recuperar/", { method: "POST", body: { email: valor("c-email") } });
+        cuenta.aviso = r?.detail || "Revisa tu correo.";
+      } else if (accion === "restablecer") {
+        cuenta.cliente = await clienteFetch("/api/clientes/restablecer/", {
+          method: "POST",
+          body: { token: cuenta.tokenRecuperar, password },
+        });
+        cuenta.tokenRecuperar = "";
+        cuenta.panel = null;
+        alIngresar?.(cuenta.cliente);
+      } else if (accion === "datos") {
+        cuenta.cliente = await clienteFetch("/api/clientes/yo/", {
+          method: "PATCH",
+          body: {
+            nombre: valor("c-nombre"), apellidos: valor("c-apellidos"), telefono: valor("c-telefono"),
+            direccion: valor("c-direccion"), rut: valor("c-rut"),
+          },
+        });
+        cuenta.aviso = "Datos guardados.";
+      } else if (accion === "borrar") {
+        await clienteFetch("/api/clientes/yo/", { method: "DELETE", body: { password } });
+        guardarSesion("");
+        cuenta.cliente = null;
+        cuenta.pedidos = [];
+        cuenta.panel = null;
+      }
+    } catch (err) {
+      if (err.status === 401) cuenta.cliente = null;
+      cuenta.error = err.message;
+    }
+    cuenta.cargando = false;
+    render();
+  });
+}

@@ -41,6 +41,14 @@ import {
 } from "./gohan.js";
 import { money, precioModalHeader } from "./shared/format.js";
 import {
+  bindCuenta,
+  cabecerasSesionCliente,
+  cuenta,
+  iniciarCuenta,
+  renderBotonCuenta,
+  renderPanelCuenta,
+} from "./cuenta-cliente.js";
+import {
   CATEGORIAS_CARTA as CATEGORIAS,
   PRECIO_PALTA_EXTRA,
   cartItemsCount as calcularCartItemsCount,
@@ -282,7 +290,9 @@ async function publicGet(path) {
 async function publicPost(path, body) {
   const res = await fetch(`${API_BASE}${path}`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    // Envía la sesión del cliente (si inició sesión) para asociar el pedido a su cuenta.
+    credentials: "include",
+    headers: { "Content-Type": "application/json", ...cabecerasSesionCliente() },
     body: JSON.stringify(body),
   });
   const text = await res.text();
@@ -1375,6 +1385,7 @@ function renderMain() {
             <button type="button" class="${state.tipo_entrega === "retiro" ? "is-on" : ""}" data-entrega="retiro">Retiro</button>
             <button type="button" class="${state.tipo_entrega === "delivery" ? "is-on" : ""}" data-entrega="delivery">Delivery</button>
           </div>
+          ${renderBotonCuenta()}
           <button type="button" class="pedir-cart-btn" id="btn-toggle-cart">
             <span>Pedido</span>
             <strong>${n ? `${n} · ${money(cartTotal())}` : money(0)}</strong>
@@ -1445,6 +1456,7 @@ function renderMain() {
       ${renderShawarmaModal()}
       ${renderRollModal()}
       ${renderGohanModal()}
+      ${renderPanelCuenta()}
     </div>
   `;
 }
@@ -1466,7 +1478,19 @@ function render({ preserveScroll = true } = {}) {
   }
 }
 
+/** Con la sesión iniciada, el formulario del pedido parte con los datos de la cuenta. */
+function aplicarDatosCliente(c) {
+  if (!c) return;
+  if (!state.nombre.trim()) state.nombre = `${c.nombre} ${c.apellidos}`.trim();
+  if (!state.telefono.trim()) state.telefono = c.telefono || "";
+  if (!state.direccion.trim()) state.direccion = c.direccion || "";
+}
+
 function bind() {
+  bindCuenta(render, (cliente) => {
+    syncFormFromDom();
+    aplicarDatosCliente(cliente);
+  });
   document.getElementById("btn-nuevo-pedido")?.addEventListener("click", () => {
     clearTimeout(seguimientoTimer);
     state.resultado = null;
@@ -2145,3 +2169,4 @@ if (state.resultado) {
 } else {
   loadCarta();
 }
+iniciarCuenta(render).then(() => aplicarDatosCliente(cuenta.cliente));

@@ -15,6 +15,7 @@ from rest_framework.throttling import AnonRateThrottle
 from rest_framework.views import APIView
 
 from .. import webpay
+from ..clientes import leer_sesion_cliente
 from ..models import HorarioPedidosWeb, Pedido, Venta, ZonaDelivery
 from ..permissions import EsAdministrador, EsCajeroOAdministrador, LecturaTodosEscrituraAdmin
 from ..serializers import (
@@ -47,6 +48,32 @@ def _frontend_pedir_redirect(params: dict) -> str:
     qs = urlencode({k: v for k, v in params.items() if v is not None})
     sep = "&" if "?" in base else "?"
     return f"{base}{sep}{qs}" if qs else base
+
+
+def resumen_estado_pedido(pedido) -> dict:
+    """Estado del pedido en palabras para el cliente (seguimiento y «Mis pedidos»)."""
+    if pedido.estado == Pedido.Estado.CANCELADO:
+        if pedido.motivo_cancelacion == Pedido.MotivoCancelacion.SIN_STOCK:
+            titulo = "Pedido cancelado por insuficiencia de stock"
+        else:
+            titulo = "Pedido cancelado por el local"
+        mensaje = "Por favor, contáctate con el local."
+        if pedido.metodo_pago == Pedido.MetodoPago.WEBPAY:
+            mensaje += " Se solicitó la devolución de tu pago a Webpay."
+        situacion = "cancelado"
+    elif pedido.estado in Pedido.POR_ACEPTAR:
+        titulo, situacion = "Esperando confirmación del local", "por_aceptar"
+        mensaje = "Tu pedido llegó. Te avisaremos aquí cuando el local lo acepte."
+    elif pedido.estado in (Pedido.Estado.ACEPTADO, Pedido.Estado.RECIBIDO):
+        titulo, situacion = "¡Pedido aceptado!", "aceptado"
+        mensaje = "El local aceptó tu pedido y lo está preparando."
+    elif pedido.estado == Pedido.Estado.ESPERANDO_PAGO:
+        titulo, situacion = "Esperando el pago", "esperando_pago"
+        mensaje = "Aún no se confirma el pago con Webpay."
+    else:
+        titulo, situacion = "Compra no realizada", "rechazado"
+        mensaje = "El pago no se completó. No se cobró nada."
+    return {"estado": situacion, "titulo": titulo, "mensaje": mensaje}
 
 
 class PedidosAnonThrottle(AnonRateThrottle):
@@ -263,6 +290,10 @@ class PedidoViewSet(
         serializer = PedidoCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         pedido = crear_pedido_desde_payload(serializer.validated_data)
+        cliente = leer_sesion_cliente(request)
+        if cliente is not None:
+            pedido.cliente = cliente
+            pedido.save(update_fields=["cliente"])
 
         if pedido.metodo_pago == Pedido.MetodoPago.TIENDA:
             return Response(
@@ -305,27 +336,8 @@ class PedidoViewSet(
             codigo, pedido.codigo_seguimiento
         ):
             return Response({"detail": "Pedido no encontrado."}, status=status.HTTP_404_NOT_FOUND)
-        if pedido.estado == Pedido.Estado.CANCELADO:
-            if pedido.motivo_cancelacion == Pedido.MotivoCancelacion.SIN_STOCK:
-                titulo = "Pedido cancelado por insuficiencia de stock"
-            else:
-                titulo = "Pedido cancelado por el local"
-            mensaje = "Por favor, contáctate con el local."
-            if pedido.metodo_pago == Pedido.MetodoPago.WEBPAY:
-                mensaje += " Se solicitó la devolución de tu pago a Webpay."
-            situacion = "cancelado"
-        elif pedido.estado in Pedido.POR_ACEPTAR:
-            titulo, situacion = "Esperando confirmación del local", "por_aceptar"
-            mensaje = "Tu pedido llegó. Te avisaremos aquí cuando el local lo acepte."
-        elif pedido.estado in (Pedido.Estado.ACEPTADO, Pedido.Estado.RECIBIDO):
-            titulo, situacion = "¡Pedido aceptado!", "aceptado"
-            mensaje = "El local aceptó tu pedido y lo está preparando."
-        elif pedido.estado == Pedido.Estado.ESPERANDO_PAGO:
-            titulo, situacion = "Esperando el pago", "esperando_pago"
-            mensaje = "Aún no se confirma el pago con Webpay."
-        else:
-            titulo, situacion = "Compra no realizada", "rechazado"
-            mensaje = "El pago no se completó. No se cobró nada."
+        resumen = resumen_estado_pedido(pedido)
+        titulo, mensaje, situacion = resumen["titulo"], resumen["mensaje"], resumen["estado"]
         return Response(
             {
                 "pedido": pedido.pk,
