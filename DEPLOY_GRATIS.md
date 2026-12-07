@@ -70,7 +70,7 @@ Prueba: `https://TU-API.onrender.com/api/token/`
 Usuarios demo (el `build.sh` ejecuta `seed_menu`):
 - En producción **no** se crean solos (más seguro).
 - Opción A (recomendada): crea un superusuario (paso “Crear más usuarios” abajo).
-- Opción B (arranque rápido): agrega `SEED_DEMO_USERS=True` en Render solo en el primer deploy, anota `admin` / `admin123` y `cajero1` / `cajero123`, **cámbiales la clave**, y quita esa variable.
+- Opción B (arranque rápido): agrega `SEED_DEMO_USERS=True` en Render solo en el primer deploy para generar los usuarios demo definidos en `seed_menu`, **cámbiales la clave de inmediato** desde el admin de Django, y quita esa variable.
 
 **Cambia esas claves después** desde el admin o creando usuarios nuevos.
 

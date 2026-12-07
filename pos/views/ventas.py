@@ -230,6 +230,12 @@ class SyncVentasView(APIView):
                         else metodo_pago_legacy
                     )
 
+                    descuento_solicitado = item.get("descuento") or Decimal("0.00")
+                    if descuento_solicitado > 0 and not getattr(usuario, "es_administrador", False):
+                        raise serializers.ValidationError(
+                            {"descuento": "Solo el Administrador puede aplicar descuentos en ventas."}
+                        )
+
                     venta = Venta.objects.create(
                         client_uuid=item["client_uuid"],
                         cajero=usuario,
@@ -237,7 +243,7 @@ class SyncVentasView(APIView):
                         metodo_pago=metodo_venta,
                         tipo_entrega=item["tipo_entrega"],
                         cobro_delivery=cobro,
-                        descuento=item.get("descuento") or Decimal("0.00"),
+                        descuento=descuento_solicitado,
                         estado=Venta.Estado.COMPLETADA,
                         notas=item.get("notas") or "",
                         total=Decimal("0.00"),

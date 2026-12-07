@@ -175,8 +175,9 @@ function cartSubtotal() {
   return calcularCartSubtotal(state.cart);
 }
 
-/** Descuento vigente en pesos (0 si no hay o si no es válido). */
+/** Descuento vigente en pesos (0 si no hay, no es válido o el usuario no es administrador). */
 function cartDescuento() {
+  if (state.user?.rol !== "administrador") return 0;
   const d = Math.round(Number(state.descuento) || 0);
   return d > 0 ? d : 0;
 }
@@ -663,7 +664,9 @@ function renderCartCheckoutFields() {
         <label for="nota_pedido">Nota del pedido</label>
         <textarea id="nota_pedido" rows="2" placeholder="Ej. sin cubiertos, tocar timbre, alergia…">${escapeHtml(state.nota_pedido)}</textarea>
       </div>
-      <div class="field">
+      ${
+        state.user?.rol === "administrador"
+          ? `<div class="field">
         <label for="descuento">Descuento ($)</label>
         <input
           id="descuento"
@@ -674,7 +677,9 @@ function renderCartCheckoutFields() {
           placeholder="0"
           value="${cartDescuento() || ""}"
         />
-      </div>
+      </div>`
+          : ""
+      }
       ${
         cartDescuento() > 0
           ? `

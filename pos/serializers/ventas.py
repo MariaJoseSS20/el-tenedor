@@ -5,6 +5,7 @@ from decimal import Decimal
 from django.db import transaction
 from django.utils import timezone
 from rest_framework import serializers
+from rest_framework.exceptions import PermissionDenied
 
 from ..domain import dia_ya_cerrado
 from ..models import DetalleVenta, PagoVenta, Producto, Venta, ZonaDelivery
@@ -150,6 +151,12 @@ class VentaSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(
                 {"pagos": "Indique al menos un pago para la venta."}
             )
+        descuento = attrs.get("descuento") or Decimal("0.00")
+        request = self.context.get("request")
+        if descuento > 0 and (
+            request is None or not getattr(request.user, "es_administrador", False)
+        ):
+            raise PermissionDenied("Solo el Administrador puede aplicar descuentos en ventas.")
         return attrs
 
     def _validar_y_obtener_productos(self, detalles_data):

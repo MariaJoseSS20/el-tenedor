@@ -34,12 +34,7 @@ python manage.py runserver 8003
 
 `.venv/` no se sube a Git (está en `.gitignore`). Las claves reales van en `.env`, nunca en el repositorio. La plantilla sin secretos es `.env.example`.
 
-Usuarios demo (tras `seed_menu` en local, con `DEBUG=True`):
-
-| Usuario  | Password   | Rol            |
-|----------|------------|----------------|
-| admin    | admin123   | Administrador  |
-| cajero1  | cajero123  | Cajero         |
+Para crear cuentas de acceso en desarrollo local usa `python manage.py createsuperuser` (o `python manage.py seed_menu` con `DEBUG=True`). En producción (`DEBUG=False`), `seed_menu` no crea usuarios de demostración.
 
 El frontend Vite proxea `/api` a `http://127.0.0.1:8003`.
 
@@ -58,7 +53,7 @@ Prefijo oficial: **`/api/v1/`**. Las mismas rutas responden también en `/api/` 
 |--------|------|--------|
 | POST | `/api/v1/token/` | Login JWT |
 | POST | `/api/v1/token/refresh/` | Refresh JWT |
-| POST | `/api/v1/registro/` | Registro público (crea cajero + JWT) |
+| POST | `/api/v1/registro/` | Solo admin en producción (`ALLOW_PUBLIC_REGISTRATION=False`); crea cajero + JWT |
 | GET | `/api/v1/me/` | Usuario autenticado |
 | GET/POST/PATCH | `/api/v1/usuarios/` | Solo admin. Cuentas del equipo (rol administrador o cajero). No se borran |
 | POST | `/api/v1/usuarios/{id}/desactivar/` · `activar/` · `cambiar-clave/` | Solo admin. Una cuenta desactivada no puede entrar |
