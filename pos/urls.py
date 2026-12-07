@@ -27,6 +27,7 @@ from .views import (
     ZonasDeliveryPublicasView,
 )
 from .turnos import TurnoCajaViewSet
+from .usuarios import UsuarioViewSet
 
 router = DefaultRouter()
 router.register(r"productos", ProductoViewSet, basename="producto")
@@ -38,6 +39,7 @@ router.register(r"caja-diaria", CajaDiariaViewSet, basename="caja-diaria")
 router.register(r"turnos", TurnoCajaViewSet, basename="turno")
 router.register(r"pedidos", PedidoViewSet, basename="pedido")
 router.register(r"zonas-delivery", ZonaDeliveryViewSet, basename="zona-delivery")
+router.register(r"usuarios", UsuarioViewSet, basename="usuario")
 
 urlpatterns = [
     path("me/", MeView.as_view(), name="me"),

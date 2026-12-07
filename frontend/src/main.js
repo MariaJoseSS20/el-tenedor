@@ -126,6 +126,7 @@ import {
   renderGastos,
 } from "./views/gastos.js";
 import { imprimirCierreCaja, renderCaja } from "./views/caja.js";
+import { bindUsuarios, renderUsuarios } from "./views/usuarios.js";
 
 const app = document.getElementById("app");
 
@@ -379,6 +380,7 @@ function shell(content) {
           </span>
           <span class="pill">Cola: ${state.pending}</span>
           <span class="pill">${escapeHtml(state.user?.username)} · ${escapeHtml(state.user?.rol)}</span>
+          ${isAdmin ? `<button type="button" data-view="usuarios" class="pill pill-btn ${state.view === "usuarios" ? "active" : ""}" title="Crear, editar y desactivar usuarios">Usuarios</button>` : ""}
           <button class="btn btn-mint" id="btn-sync" type="button" ${state.online ? "" : "disabled"}>Sincronizar</button>
           <button class="btn btn-ghost" id="btn-logout" type="button">Salir</button>
         </div>
@@ -2804,6 +2806,7 @@ function render() {
   if (state.view === "egresos") content = renderEgresos();
   if (state.view === "gastos") content = renderGastos();
   if (state.view === "reportes") content = renderReportes();
+  if (state.view === "usuarios") content = renderUsuarios();
 
   const scrollPedido = document.querySelector("#pedido-overlay .pedido-scroll")?.scrollTop ?? 0;
   const borradorInventario = state.view === "inventario" ? capturarBorradorInventario() : new Map();
@@ -2872,6 +2875,10 @@ function bindShell() {
         }
         if (state.view === "egresos") await loadEgresos();
         if (state.view === "gastos") await loadGastos();
+        if (state.view === "usuarios") {
+          state.usuarioModal = null;
+          state.usuarios = await api.usuarios();
+        }
       } catch (e) {
         toast(e.message, true);
       }
@@ -4156,6 +4163,8 @@ document.getElementById("metodo_pago")?.addEventListener("change", (e) => {
       render();
     });
   });
+
+  bindUsuarios(render);
 
   document.getElementById("btn-agregar-zona")?.addEventListener("click", () => {
     state.zonaForm = emptyZonaForm();

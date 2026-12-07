@@ -343,4 +343,18 @@ export const api = {
       method: "PUT",
       body: JSON.stringify(body),
     }),
+  usuarios: () => request("/api/usuarios/").then(asList),
+  crearUsuario: (body) =>
+    request("/api/usuarios/", { method: "POST", body: JSON.stringify(body) }),
+  actualizarUsuario: (id, body) =>
+    request(`/api/usuarios/${id}/`, { method: "PATCH", body: JSON.stringify(body) }),
+  desactivarUsuario: (id) =>
+    request(`/api/usuarios/${id}/desactivar/`, { method: "POST" }),
+  activarUsuario: (id) =>
+    request(`/api/usuarios/${id}/activar/`, { method: "POST" }),
+  cambiarClaveUsuario: (id, password) =>
+    request(`/api/usuarios/${id}/cambiar-clave/`, {
+      method: "POST",
+      body: JSON.stringify({ password }),
+    }),
 };

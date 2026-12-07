@@ -58,6 +58,8 @@ export const state = {
   /** Formulario del modal de Delivery. */
   zonaForm: emptyZonaForm(),
   zonaModalOpen: false,
+  usuarios: [],
+  usuarioModal: null,
   /** Formulario modal de productos de la carta (admin). */
   productoForm: emptyProductoForm(),
   productoModalOpen: false,
