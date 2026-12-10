@@ -287,10 +287,10 @@ class GastoViewSet(
     """
     Costos y gastos del negocio. NO afectan la caja.
 
-    - POST: cajero y administrador.
-    - GET: cajero ve los propios; administrador ve todos.
-      Filtros: ?desde=YYYY-MM-DD&hasta=YYYY-MM-DD
-    - PATCH {"estado": "anulado"}: solo administrador. No se borran.
+    Todo el módulo es solo del administrador (el cajero usa Egresos).
+
+    - POST y GET: administrador. Filtros: ?desde=YYYY-MM-DD&hasta=YYYY-MM-DD
+    - PATCH {"estado": "anulado"}: administrador. No se borran.
     - GET resumen/?desde=&hasta=: solo administrador (día, semana, mes o rango).
     - GET resumen-semanal/?fecha=YYYY-MM-DD: atajo de la semana (lunes a domingo).
     - Filtros de listado: ?tipo=&categoria=&medio_pago=&estado=

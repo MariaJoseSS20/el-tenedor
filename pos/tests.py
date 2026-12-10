@@ -1999,14 +1999,17 @@ class GastoTests(BaseAPITest):
         data.update(extra)
         return data
 
-    def test_cajero_y_admin_registran(self):
+    def test_solo_admin_registra(self):
         self.auth(self.cajero)
         r = self.client.post("/api/gastos/", self.payload(), format="json")
-        self.assertEqual(r.status_code, status.HTTP_201_CREATED)
-        self.assertEqual(r.data["usuario"], self.cajero.username)
-        self.assertEqual(r.data["estado"], "activo")
+        self.assertEqual(r.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(Gasto.objects.count(), 0)
 
         self.auth(self.admin)
+        r = self.client.post("/api/gastos/", self.payload(), format="json")
+        self.assertEqual(r.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(r.data["usuario"], self.admin.username)
+        self.assertEqual(r.data["estado"], "activo")
         r = self.client.post(
             "/api/v1/gastos/",
             self.payload(tipo="gasto", categoria="arriendo", descripcion="Arriendo local"),
@@ -2026,17 +2029,19 @@ class GastoTests(BaseAPITest):
             },
             format="json",
         )
+        self.auth(self.admin)
         self.client.post(
             "/api/gastos/",
             self.payload(monto="3000", medio_pago="efectivo"),
             format="json",
         )
+        self.auth(self.cajero)
         r = self.client.get("/api/egresos/efectivo-disponible/")
         self.assertEqual(Decimal(r.data["efectivo_en_caja"]), Decimal("5000.00"))
         self.assertEqual(Decimal(r.data["total_egresos"]), Decimal("0.00"))
 
     def test_gasto_puede_superar_efectivo_y_ser_de_dias_anteriores(self):
-        self.auth(self.cajero)
+        self.auth(self.admin)
         ayer = timezone.localdate() - timedelta(days=1)
         r = self.client.post(
             "/api/gastos/",
@@ -2046,7 +2051,7 @@ class GastoTests(BaseAPITest):
         self.assertEqual(r.status_code, status.HTTP_201_CREATED)
 
     def test_validaciones(self):
-        self.auth(self.cajero)
+        self.auth(self.admin)
         manana = timezone.localdate() + timedelta(days=1)
         for extra in (
             {"monto": "0"},
@@ -2059,22 +2064,22 @@ class GastoTests(BaseAPITest):
             self.assertEqual(r.status_code, status.HTTP_400_BAD_REQUEST, extra)
         self.assertEqual(Gasto.objects.count(), 0)
 
-    def test_cajero_ve_solo_los_suyos_y_no_anula_ni_ve_resumen(self):
+    def test_cajero_no_accede_a_costos_y_gastos(self):
         self.auth(self.admin)
         del_admin = self.client.post("/api/gastos/", self.payload(), format="json").data
         self.auth(self.cajero)
-        propio = self.client.post("/api/gastos/", self.payload(), format="json").data
-
-        r = self.client.get("/api/gastos/")
-        self.assertEqual([g["id"] for g in r.data["results"]], [propio["id"]])
-        r = self.client.get(f"/api/gastos/{del_admin['id']}/")
-        self.assertEqual(r.status_code, status.HTTP_404_NOT_FOUND)
-        r = self.client.patch(
-            f"/api/gastos/{propio['id']}/", {"estado": "anulado"}, format="json"
-        )
-        self.assertEqual(r.status_code, status.HTTP_403_FORBIDDEN)
-        r = self.client.get("/api/gastos/resumen-semanal/")
-        self.assertEqual(r.status_code, status.HTTP_403_FORBIDDEN)
+        for metodo, url, datos in (
+            ("get", "/api/gastos/", None),
+            ("get", f"/api/gastos/{del_admin['id']}/", None),
+            ("post", "/api/gastos/", self.payload()),
+            ("patch", f"/api/gastos/{del_admin['id']}/", {"estado": "anulado"}),
+            ("get", "/api/gastos/resumen-semanal/", None),
+            ("get", "/api/gastos/resumen/", None),
+        ):
+            with self.subTest(metodo=metodo, url=url):
+                r = getattr(self.client, metodo)(url, datos, format="json") if datos else getattr(self.client, metodo)(url)
+                self.assertEqual(r.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(Gasto.objects.count(), 1)
 
     def test_admin_anula_y_no_se_borra(self):
         self.auth(self.admin)
