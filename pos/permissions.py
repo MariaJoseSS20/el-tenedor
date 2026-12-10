@@ -173,32 +173,21 @@ class PermisoEgresos(BasePermission):
 
 class PermisoGastos(BasePermission):
     """
-    Costos y gastos (no afectan la caja).
+    Costos y gastos (no afectan la caja): solo administrador.
 
-    - Registrar y ver los propios: solo cajero y administrador.
-    - Ver todos, resumen semanal y anular: solo administrador.
+    El cajero registra la plata que sale de la caja en Egresos; los costos y
+    gastos del negocio son información de la administración.
     """
 
-    message = "Solo el Administrador puede realizar esta acción sobre costos y gastos."
+    message = "Solo el Administrador puede acceder a costos y gastos."
 
     def has_permission(self, request, view):
         user = request.user
-        if not user or not user.is_authenticated:
-            return False
-        if getattr(user, "es_administrador", False):
-            return True
-        if not getattr(user, "es_cajero", False):
-            return False
-        if getattr(view, "action", None) in ("resumen", "resumen_semanal"):
-            return False
-        return request.method in SAFE_METHODS or request.method == "POST"
+        return bool(
+            user
+            and user.is_authenticated
+            and getattr(user, "es_administrador", False)
+        )
 
     def has_object_permission(self, request, view, obj):
-        user = request.user
-        if getattr(user, "es_administrador", False):
-            return True
-        return (
-            getattr(user, "es_cajero", False)
-            and request.method in SAFE_METHODS
-            and obj.usuario_id == user.id
-        )
+        return bool(getattr(request.user, "es_administrador", False))

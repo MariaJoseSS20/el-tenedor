@@ -397,7 +397,7 @@ function shell(content) {
         </button>
         <button data-view="ventas" class="${state.view === "ventas" ? "active" : ""}">Historial</button>
         <button data-view="egresos" class="${state.view === "egresos" ? "active" : ""}">Egresos</button>
-        <button data-view="gastos" class="${state.view === "gastos" ? "active" : ""}">Costos y gastos</button>
+        ${isAdmin ? `<button data-view="gastos" class="${state.view === "gastos" ? "active" : ""}">Costos y gastos</button>` : ""}
         ${puedeAjustarInventario() ? `
           <button data-view="inventario" class="${state.view === "inventario" ? "active" : ""}">
             Inventario${state.alertasStock.length ? `<span class="nav-badge nav-badge-alerta" title="Insumos por acabarse">${state.alertasStock.length}</span>` : ""}
@@ -2809,7 +2809,12 @@ function render() {
   if (state.view === "horario") content = renderHorario();
   if (state.view === "caja") content = renderCaja();
   if (state.view === "egresos") content = renderEgresos();
-  if (state.view === "gastos") content = renderGastos();
+  if (state.view === "gastos") {
+    // Costos y gastos es solo del administrador; otro rol vuelve a Ventas.
+    if (state.user?.rol !== "administrador") state.view = "pos";
+    else content = renderGastos();
+  }
+  if (state.view === "pos" && !content) content = renderPos();
   if (state.view === "reportes") content = renderReportes();
   if (state.view === "usuarios") content = renderUsuarios();
 
