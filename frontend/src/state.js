@@ -86,6 +86,9 @@ export const state = {
   pedidosAvisados: new Set(),
   mermas: [],
   mermasFiltro: { desde: "", hasta: "" },
+  /** Ventas y pedidos con avisos de inventario (sin receta o sin stock). */
+  sinStock: [],
+  sinStockFiltro: { desde: "", hasta: "" },
   /** Porciones del Arma tu Roll / Gohan: [{titulo, componentes: [{componente, nombre, ingredientes}]}] */
   porciones: [],
   /** Insumos agotados o en su mínimo (aviso de stock bajo). */

@@ -4,6 +4,34 @@ import { escapeHtml } from "../dom.js";
 import { money } from "../shared/format.js";
 import { state } from "../state.js";
 
+function cantidadAviso(valor, unidad) {
+  const n = Number(valor) || 0;
+  if (unidad === "u") return `${n} u`;
+  if (Math.abs(n) < 1) return `${Math.round(n * 1000)} g`;
+  return `${n.toLocaleString("es-CL", { maximumFractionDigits: 3 })} kg`;
+}
+
+/** Texto de un aviso de inventario guardado en la venta o el pedido. */
+export function textoAvisoInventario(aviso) {
+  if (aviso.tipo === "sin_descuento") {
+    return `${aviso.producto}: ${aviso.motivo || "no se descontó del inventario"}.`;
+  }
+  const falta = cantidadAviso(aviso.falta, aviso.unidad);
+  return aviso.sin_registro
+    ? `${aviso.insumo}: sin existencia registrada; se descontó igual y faltaron ${falta}.`
+    : `${aviso.insumo}: no alcanzaba el stock; faltaron ${falta}.`;
+}
+
+/** Bloque de advertencia con la lista de avisos (vacío si no hay). */
+export function renderAvisosInventario(avisos = [], titulo = "Venta guardada, pero revisa el inventario:") {
+  if (!avisos?.length) return "";
+  return `
+    <div class="aviso-inventario" role="status">
+      <p><strong>⚠️ ${escapeHtml(titulo)}</strong></p>
+      <ul>${avisos.map((a) => `<li>${escapeHtml(textoAvisoInventario(a))}</li>`).join("")}</ul>
+    </div>`;
+}
+
 export function renderPostCobroModal() {
   const pc = state.postCobro;
   if (!pc) return "";
@@ -20,6 +48,8 @@ export function renderPostCobroModal() {
         <div class="pedido-modal-body">
           <p class="sub" style="margin:0">Pedido #${escapeHtml(pc.id)} · ${money(pc.total)}</p>
           <p class="muted" style="margin-top:8px">Se abrieron ticket (cliente) y comanda (cocina). Si no salió, usa los botones para reimprimir.</p>
+          ${renderAvisosInventario(pc.avisos_inventario)}
+          ${pc.avisos_inventario?.length ? `<p class="muted" style="margin-top:6px">Avisa a administración: queda en Inventario → «Ventas sin stock».</p>` : ""}
         </div>
         <footer class="pedido-modal-foot row-actions" style="margin:0">
           <button type="button" class="btn btn-primary" id="btn-print-ticket" style="width:auto">Reimprimir ticket</button>

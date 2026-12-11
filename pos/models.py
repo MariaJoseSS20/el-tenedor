@@ -598,6 +598,14 @@ class Venta(models.Model):
         default="",
         help_text="Qué se hizo con el inventario al anular: merma o devolución.",
     )
+    avisos_inventario = models.JSONField(
+        default=list,
+        blank=True,
+        help_text=(
+            "Lo que no se pudo descontar bien del inventario: productos que no "
+            "descuentan (sin receta u otra configuración) e insumos sin stock suficiente."
+        ),
+    )
 
     notas = models.TextField(
 
@@ -1181,6 +1189,14 @@ class Pedido(models.Model):
         blank=True,
         related_name="pedidos",
         help_text="Cuenta del cliente que hizo el pedido desde la página web (si inició sesión).",
+    )
+    avisos_inventario = models.JSONField(
+        default=list,
+        blank=True,
+        help_text=(
+            "Lo que no se pudo descontar bien del inventario: productos que no "
+            "descuentan (sin receta u otra configuración) e insumos sin stock suficiente."
+        ),
     )
 
     creado_en = models.DateTimeField(auto_now_add=True)

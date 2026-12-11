@@ -8,6 +8,8 @@ Inventario por peso: un único cálculo de consumo para revisar stock y desconta
   que el local nunca deje de vender.
 - resolver_anulacion(): al anular, devuelve exactamente lo descontado o lo
   registra como merma.
+- avisos_de_consumo(): guarda en la venta o pedido lo que no se pudo descontar
+  bien (sin receta o sin stock), para avisar y para el historial «Ventas sin stock».
 
 Reglas:
 - Un insumo por peso sin existencia cargada cuenta como 0 (queda en negativo).
@@ -511,18 +513,80 @@ def _mover_stock(movimientos, *, signo, momento):
         )
 
 
+def _motivo_sin_descuento(producto):
+    """Por qué un producto vendido no descontó nada del inventario."""
+    from .serializers.inventario import estado_inventario_producto
+
+    aviso = estado_inventario_producto(producto).get("aviso") or ""
+    if aviso:
+        return aviso
+    if producto.categoria in CATEGORIAS_POR_UNIDAD:
+        return "Sin cantidad contada en Inventario: no se descontó"
+    return "No se descontó del inventario"
+
+
+def avisos_de_consumo(detalles, sin_stock, movimientos):
+    """
+    Arma los avisos de una venta o pedido:
+    - sin_descuento: el producto no restó nada (sin receta, sin porción, sin cantidad contada).
+    - sin_stock: el insumo no tenía existencia suficiente (o no estaba contado) y quedó en negativo.
+    """
+    nombres_con_movimiento = {m.producto_nombre for m in movimientos}
+    productos = {
+        p.pk: p for p in Producto.objects.filter(pk__in={d["producto_id"] for d in detalles})
+    }
+    avisos = []
+    vistos = set()
+    for detalle in detalles:
+        producto = productos.get(detalle["producto_id"])
+        if producto is None or producto.pk in vistos:
+            continue
+        nombre = producto.nombre[:150]
+        if any(n == nombre or n.startswith(f"{nombre} · ") for n in nombres_con_movimiento):
+            continue
+        vistos.add(producto.pk)
+        avisos.append({
+            "tipo": "sin_descuento",
+            "producto": producto.nombre,
+            "motivo": _motivo_sin_descuento(producto),
+        })
+    for faltante in sin_stock:
+        avisos.append({
+            "tipo": "sin_stock",
+            "insumo": faltante["nombre"],
+            "unidad": faltante["unidad"],
+            "disponible": faltante["disponible"],
+            "falta": faltante["falta"],
+            "sin_registro": faltante["sin_registro"],
+        })
+    return avisos
+
+
+def _descontar_con_avisos(origen, *, venta=None, pedido=None, usuario=None, momento=None):
+    """Descuenta, y guarda en la venta o pedido lo que no se pudo descontar bien."""
+    detalles = list(detalles_para_inventario(origen))
+    lineas = calcular_consumo(detalles)
+    sin_stock = faltantes(lineas)  # antes de descontar: con la existencia previa
+    movimientos = aplicar_consumo(
+        lineas, venta=venta, pedido=pedido, usuario=usuario, momento=momento,
+    )
+    avisos = avisos_de_consumo(detalles, sin_stock, movimientos)
+    if avisos or origen.avisos_inventario:
+        origen.avisos_inventario = avisos
+        origen.save(update_fields=["avisos_inventario"])
+    return movimientos
+
+
 def descontar_inventario(venta, usuario=None):
     """Aplica el consumo de una venta registrada en caja (o sincronizada)."""
-    lineas = calcular_consumo(detalles_para_inventario(venta))
-    return aplicar_consumo(
-        lineas, venta=venta, usuario=usuario or venta.cajero, momento=venta.fecha_hora,
+    return _descontar_con_avisos(
+        venta, venta=venta, usuario=usuario or venta.cajero, momento=venta.fecha_hora,
     )
 
 
 def descontar_inventario_pedido(pedido, usuario):
     """Aplica el consumo de un pedido web cuando el Administrador lo acepta."""
-    lineas = calcular_consumo(detalles_para_inventario(pedido))
-    return aplicar_consumo(lineas, pedido=pedido, usuario=usuario)
+    return _descontar_con_avisos(pedido, pedido=pedido, usuario=usuario)
 
 
 def resolver_anulacion(movimientos, destino, usuario, nota=""):

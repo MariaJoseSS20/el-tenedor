@@ -3872,3 +3872,9 @@ p.promo-descripcion,
     display: none;
   }
 }
+
+/* --- Avisos de inventario: ventas sin receta o sin stock --- */
+.aviso-inventario { margin-top: 10px; padding: 10px 12px; border: 2px solid #c98a00; background: #fff8e1; border-radius: 8px; }
+.aviso-inventario p { margin: 0 0 4px; }
+.aviso-inventario ul, .avisos-lista { margin: 0; padding-left: 18px; }
+.avisos-lista li { margin: 2px 0; }

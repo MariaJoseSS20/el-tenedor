@@ -7,10 +7,18 @@ from django.db.models import Q
 from django.db.models.deletion import ProtectedError
 from rest_framework import serializers, viewsets
 from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 
 from ..armables import catalogo_porciones
-from ..models import IngredientePreparacion, Inventario, MovimientoInventario, PorcionArmable
+from ..models import (
+    IngredientePreparacion,
+    Inventario,
+    MovimientoInventario,
+    Pedido,
+    PorcionArmable,
+    Venta,
+)
 from ..permissions import PuedeAjustarInventario
 from ..serializers import (
     IngredientePreparacionSerializer,
@@ -195,6 +203,57 @@ class InventarioViewSet(viewsets.ModelViewSet):
             )
         resultado.sort(key=lambda item: (item["estado"] != "agotado", item["nombre"].casefold()))
         return Response(resultado)
+
+    @action(detail=False, methods=["get"], url_path="sin-stock")
+    def sin_stock(self, request):
+        """
+        Historial de ventas y pedidos web que no se pudieron descontar bien:
+        productos sin descuento (sin receta u otra configuración) o insumos sin
+        stock suficiente. Filtros opcionales: ?desde=AAAA-MM-DD&hasta=AAAA-MM-DD
+        """
+        user = request.user
+        if not (getattr(user, "es_administrador", False) or getattr(user, "es_copropietario", False)):
+            raise PermissionDenied("Solo administración o el copropietario ven este historial.")
+        ventas = Venta.objects.select_related("cajero").only(
+            "id", "fecha_hora", "estado", "avisos_inventario", "cajero__username",
+        )
+        pedidos = Pedido.objects.filter(venta__isnull=True, aceptado_en__isnull=False).select_related(
+            "aceptado_por",
+        ).only("id", "aceptado_en", "estado", "avisos_inventario", "aceptado_por__username")
+        try:
+            desde = request.query_params.get("desde")
+            hasta = request.query_params.get("hasta")
+            if desde:
+                inicio_desde, _ = rango_dia_local(date.fromisoformat(desde))
+                ventas = ventas.filter(fecha_hora__gte=inicio_desde)
+                pedidos = pedidos.filter(aceptado_en__gte=inicio_desde)
+            if hasta:
+                _, fin_hasta = rango_dia_local(date.fromisoformat(hasta))
+                ventas = ventas.filter(fecha_hora__lt=fin_hasta)
+                pedidos = pedidos.filter(aceptado_en__lt=fin_hasta)
+        except ValueError as exc:
+            raise serializers.ValidationError({"detail": "Usa fechas con formato AAAA-MM-DD."}) from exc
+
+        resultado = [
+            {
+                "origen": "venta", "id": v.pk, "fecha": v.fecha_hora, "estado": v.estado,
+                "usuario": v.cajero.username if v.cajero_id else "",
+                "avisos": v.avisos_inventario,
+            }
+            for v in ventas.order_by("-fecha_hora")[:1000]
+            if v.avisos_inventario
+        ]
+        resultado += [
+            {
+                "origen": "pedido", "id": p.pk, "fecha": p.aceptado_en, "estado": p.estado,
+                "usuario": p.aceptado_por.username if p.aceptado_por_id else "",
+                "avisos": p.avisos_inventario,
+            }
+            for p in pedidos.order_by("-aceptado_en")[:500]
+            if p.avisos_inventario
+        ]
+        resultado.sort(key=lambda item: item["fecha"], reverse=True)
+        return Response(resultado[:500])
 
     @action(detail=False, methods=["get"], url_path="mermas")
     def mermas(self, request):

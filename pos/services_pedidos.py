@@ -184,6 +184,9 @@ def crear_venta_desde_pedido(
     if pedido_guardado.aceptado_en:
         # El inventario se descontó al aceptar: se asocia a la venta.
         pedido_guardado.movimientos_inventario.update(venta=venta)
+        if pedido_guardado.avisos_inventario:
+            venta.avisos_inventario = pedido_guardado.avisos_inventario
+            venta.save(update_fields=["avisos_inventario"])
     else:
         descontar_inventario(venta)
     pedido.venta = venta
