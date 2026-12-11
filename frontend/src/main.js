@@ -108,6 +108,7 @@ import {
 import {
   renderPostCobroModal,
   renderVentas,
+  textoAvisoInventario,
 } from "./views/ventas.js";
 import { imprimirReporteDiario, renderReportes } from "./views/reportes.js";
 import {
@@ -1922,7 +1923,33 @@ function renderInventario() {
     </section>
     ${renderProductosSinDescuento()}
     ${renderPorciones()}
-    ${renderHistorialMermas()}`;
+    ${renderHistorialMermas()}
+    ${renderHistorialSinStock()}`;
+}
+
+/** Ventas y pedidos que no se pudieron descontar bien: las «ventas fantasma». */
+function renderHistorialSinStock() {
+  const filas = state.sinStock.map((r) => `<tr>
+      <td data-label="Fecha">${escapeHtml(new Date(r.fecha).toLocaleString("es-CL", { dateStyle: "short", timeStyle: "short" }))}</td>
+      <td data-label="Origen">${r.origen === "pedido" ? `Pedido web #${escapeHtml(r.id)}` : `Venta #${escapeHtml(r.id)}`}${r.estado === "anulada" || r.estado === "cancelado" ? ' <span class="muted">(anulada)</span>' : ""}</td>
+      <td data-label="Qué pasó"><ul class="avisos-lista">${(r.avisos || []).map((a) => `<li>${escapeHtml(textoAvisoInventario(a))}</li>`).join("")}</ul></td>
+      <td data-label="Registrado por">${escapeHtml(r.usuario || "—")}</td>
+    </tr>`).join("");
+  const { desde, hasta } = state.sinStockFiltro;
+  return `
+    <section class="panel inventario-panel" id="historial-sin-stock">
+      <h2>Ventas sin stock</h2>
+      <p class="sub">Ventas y pedidos web que se registraron sin poder descontar bien el inventario: productos sin receta (no restaron nada) o insumos sin existencia suficiente (quedaron en negativo). Sirve para saber qué contar, comprar o configurar primero.</p>
+      <form id="form-filtro-sin-stock" class="inv-filtros">
+        <label>Desde <input type="date" id="sin-stock-desde" value="${escapeHtml(desde)}"></label>
+        <label>Hasta <input type="date" id="sin-stock-hasta" value="${escapeHtml(hasta)}"></label>
+        <button class="btn btn-mint" type="submit" style="width:auto">Filtrar</button>
+      </form>
+      <table class="table inv-tabla">
+        <thead><tr><th>Fecha</th><th>Origen</th><th>Qué pasó</th><th>Registrado por</th></tr></thead>
+        <tbody>${filas || `<tr><td colspan="4" class="muted">No hay ventas sin stock en este período.</td></tr>`}</tbody>
+      </table>
+    </section>`;
 }
 
 /** Productos a la venta que hoy no descuentan inventario (sin receta, sin porción o sin vincular). */
@@ -2325,6 +2352,14 @@ function abrirMovimientoInventario(item, tipo) {
   };
   document.body.append(dialog);
   dialog.showModal();
+}
+
+async function cargarSinStock() {
+  try {
+    state.sinStock = await api.ventasSinStock(state.sinStockFiltro);
+  } catch {
+    state.sinStock = [];
+  }
 }
 
 async function cargarMermas() {
@@ -2862,7 +2897,7 @@ function bindShell() {
         if (state.view === "inventario") {
           state.inventario = await api.inventario();
           state.productos = await api.productos();
-          await Promise.all([cargarMermas(), cargarPorciones()]);
+          await Promise.all([cargarMermas(), cargarPorciones(), cargarSinStock()]);
         }
         if (state.view === "carta") {
           [state.productos, state.inventario] = await Promise.all([api.productos(), api.inventario()]);
@@ -3795,10 +3830,11 @@ document.getElementById("metodo_pago")?.addEventListener("change", (e) => {
     const destino = await elegirDestinoAnulacion(`Anular venta #${state.ventaDetalle.id}`);
     if (!destino) return;
     try {
-      await api.anularVenta(state.ventaDetalle.id, destino);
+      const anulada = await api.anularVenta(state.ventaDetalle.id, destino);
       state.ventas = await api.ventas();
       state.ventaDetalle = null;
-      toast(destino === "merma" ? "Venta anulada · registrada como merma" : "Venta anulada · inventario devuelto");
+      if (anulada?.aviso_inventario) toast(`Venta anulada · ${anulada.aviso_inventario}`, true);
+      else toast(destino === "merma" ? "Venta anulada · registrada como merma" : "Venta anulada · inventario devuelto");
       render();
     } catch (e) {
       toast(e.message, true);
@@ -4317,6 +4353,16 @@ document.getElementById("metodo_pago")?.addEventListener("change", (e) => {
       const item = state.inventario.find((x) => x.id === Number(btn.dataset.preparacionInv));
       if (item) abrirPreparacion(item, btn);
     });
+  });
+  document.getElementById("form-filtro-sin-stock")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    state.sinStockFiltro = {
+      desde: document.getElementById("sin-stock-desde").value,
+      hasta: document.getElementById("sin-stock-hasta").value,
+    };
+    await cargarSinStock();
+    render();
+    document.getElementById("historial-sin-stock")?.scrollIntoView();
   });
   document.getElementById("form-filtro-mermas")?.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -4976,9 +5022,13 @@ if (state.metodo_pago === "mixto") {
 // LÍNEA ÚNICA Y SEGURA: inyecta el cliente directamente si no venía en la respuesta
 if (state.postCobro) {
   state.postCobro.cliente_nombre = payload.cliente_nombre || payload.cliente || state.cliente_nombre || "";
+  state.postCobro.avisos_inventario = (ventaApi && ventaApi.avisos_inventario) || [];
 }
 
-if (!offline) toast("Venta registrada");
+if (!offline) {
+  if (ventaApi?.avisos_inventario?.length) toast("Venta registrada · revisa el aviso de inventario", true);
+  else toast("Venta registrada");
+}
 
 const okPrint = imprimirTicketYCocina(state.postCobro, ventanasPrint);
 if (!okPrint) {

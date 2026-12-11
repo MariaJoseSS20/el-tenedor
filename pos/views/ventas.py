@@ -93,7 +93,8 @@ class VentaViewSet(
         consumos = venta.movimientos_inventario.filter(
             tipo=MovimientoInventario.Tipo.CONSUMO, resuelto=False,
         )
-        if consumos.exists() and not destino:
+        hubo_consumo = consumos.exists()
+        if hubo_consumo and not destino:
             return Response(
                 {"destino": "Indica si se preparó (merma) o si se devuelve al inventario."},
                 status=status.HTTP_400_BAD_REQUEST,
@@ -123,7 +124,13 @@ class VentaViewSet(
             reembolsar_venta_webpay(venta)
         recalcular_caja_si_existe(venta.fecha_hora)
 
-        return Response(VentaSerializer(venta, context={"request": request}).data)
+        datos = VentaSerializer(venta, context={"request": request}).data
+        if not hubo_consumo:
+            datos["aviso_inventario"] = (
+                "Esta venta no descontó inventario (sin receta o sin stock registrado), "
+                "así que no hay merma ni devolución que registrar."
+            )
+        return Response(datos)
 
     def update(self, request, *args, **kwargs):
         if kwargs.get("partial"):

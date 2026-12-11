@@ -246,6 +246,14 @@ export const api = {
     const qs = q.toString();
     return request(`/api/inventario/mermas/${qs ? `?${qs}` : ""}`).then(asList);
   },
+  /** Ventas y pedidos que no se pudieron descontar bien (sin receta o sin stock). */
+  ventasSinStock: ({ desde = "", hasta = "" } = {}) => {
+    const q = new URLSearchParams();
+    if (desde) q.set("desde", desde);
+    if (hasta) q.set("hasta", hasta);
+    const qs = q.toString();
+    return request(`/api/inventario/sin-stock/${qs ? `?${qs}` : ""}`).then(asList);
+  },
   preparacion: (id) => request(`/api/inventario/${id}/preparacion/`),
   /** Registrar compra: se suma a lo que había. body: {peso_kg} o {cantidad}, nota. */
   compraInventario: (id, body) =>
