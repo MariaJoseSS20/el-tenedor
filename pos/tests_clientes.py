@@ -13,8 +13,14 @@ from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIClient
 
-from .clientes import SESION_COOKIE, _hash_token, normalizar_rut
-from .models import Cliente, Pedido, RecuperacionClaveCliente
+from .clientes import SESION_COOKIE, VERIFICACION_MAX_INTENTOS, _hash_token, normalizar_rut
+from .models import (
+    Cliente,
+    Pedido,
+    RecuperacionClaveCliente,
+    VerificacionBorradoCliente,
+    VerificacionRegistroCliente,
+)
 from .tests import BaseAPITest
 
 CLAVE = "Sushi.Punta2026"
@@ -33,7 +39,7 @@ class ClientesTests(BaseAPITest):
             parche.start()
             self.addCleanup(parche.stop)
 
-    def _registrar(self, client=None, **datos):
+    def _iniciar_registro(self, client=None, **datos):
         body = {
             "email": "camila@example.com",
             "password": CLAVE,
@@ -46,6 +52,28 @@ class ClientesTests(BaseAPITest):
         }
         body.update(datos)
         return (client or self.web).post("/api/clientes/registro/", body, format="json")
+
+    def _codigo_del_correo(self):
+        self.assertTrue(mail.outbox, "Se esperaba un correo con el código")
+        # El cuerpo incluye el código en una línea con espacios: "  123456"
+        for linea in mail.outbox[-1].body.splitlines():
+            limpio = linea.strip()
+            if limpio.isdigit() and len(limpio) == 6:
+                return limpio
+        self.fail(f"No se encontró el código OTP en el correo:\n{mail.outbox[-1].body}")
+
+    def _registrar(self, client=None, **datos):
+        """Registro completo: pide el código y lo confirma (crea cuenta + sesión)."""
+        r = self._iniciar_registro(client=client, **datos)
+        self.assertEqual(r.status_code, status.HTTP_200_OK, r.data)
+        self.assertTrue(r.data.get("pendiente"))
+        email = r.data.get("email") or datos.get("email", "camila@example.com")
+        codigo = self._codigo_del_correo()
+        return (client or self.web).post(
+            "/api/clientes/verificar-registro/",
+            {"email": email, "codigo": codigo},
+            format="json",
+        )
 
     def _pedir(self, client):
         return client.post(
@@ -70,6 +98,15 @@ class ClientesTests(BaseAPITest):
 
     # --- Registro e ingreso ------------------------------------------------------
 
+    def test_registro_envia_codigo_sin_crear_cuenta(self):
+        r = self._iniciar_registro()
+        self.assertEqual(r.status_code, status.HTTP_200_OK, r.data)
+        self.assertTrue(r.data["pendiente"])
+        self.assertFalse(Cliente.objects.exists())
+        self.assertEqual(VerificacionRegistroCliente.objects.count(), 1)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn(self._codigo_del_correo(), mail.outbox[0].body)
+
     def test_registro_crea_cuenta_con_consentimiento_y_sesion(self):
         r = self._registrar()
         self.assertEqual(r.status_code, status.HTTP_201_CREATED, r.data)
@@ -80,24 +117,89 @@ class ClientesTests(BaseAPITest):
         self.assertTrue(cliente.check_password(CLAVE))
         self.assertIsNotNone(cliente.acepta_privacidad_en)
         self.assertEqual(cliente.rut, "")
+        self.assertFalse(VerificacionRegistroCliente.objects.exists())
         yo = self.web.get("/api/clientes/yo/")
         self.assertEqual(yo.status_code, status.HTTP_200_OK)
         self.assertEqual(yo.data["nombre"], "Camila")
 
+    def test_codigo_incorrecto_no_crea_cuenta(self):
+        self._iniciar_registro()
+        r = self.web.post(
+            "/api/clientes/verificar-registro/",
+            {"email": "camila@example.com", "codigo": "000000"},
+            format="json",
+        )
+        self.assertEqual(r.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(Cliente.objects.exists())
+        pendiente = VerificacionRegistroCliente.objects.get()
+        self.assertEqual(pendiente.intentos, 1)
+
+    def test_codigo_vencido_no_sirve(self):
+        self._iniciar_registro()
+        VerificacionRegistroCliente.objects.update(
+            expira_en=timezone.now() - timedelta(minutes=1)
+        )
+        r = self.web.post(
+            "/api/clientes/verificar-registro/",
+            {"email": "camila@example.com", "codigo": self._codigo_del_correo()},
+            format="json",
+        )
+        self.assertEqual(r.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(Cliente.objects.exists())
+        self.assertFalse(VerificacionRegistroCliente.objects.exists())
+
+    def test_reenviar_codigo_invalida_el_anterior(self):
+        self._iniciar_registro()
+        codigo_viejo = self._codigo_del_correo()
+        r = self.web.post(
+            "/api/clientes/reenviar-codigo/",
+            {"email": "camila@example.com"},
+            format="json",
+        )
+        self.assertEqual(r.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(mail.outbox), 2)
+        codigo_nuevo = self._codigo_del_correo()
+        self.assertNotEqual(codigo_viejo, codigo_nuevo)
+        malo = self.web.post(
+            "/api/clientes/verificar-registro/",
+            {"email": "camila@example.com", "codigo": codigo_viejo},
+            format="json",
+        )
+        self.assertEqual(malo.status_code, status.HTTP_400_BAD_REQUEST)
+        ok = self.web.post(
+            "/api/clientes/verificar-registro/",
+            {"email": "camila@example.com", "codigo": codigo_nuevo},
+            format="json",
+        )
+        self.assertEqual(ok.status_code, status.HTTP_201_CREATED, ok.data)
+
+    def test_demasiados_intentos_borra_el_pendiente(self):
+        self._iniciar_registro()
+        for _ in range(VERIFICACION_MAX_INTENTOS):
+            r = self.web.post(
+                "/api/clientes/verificar-registro/",
+                {"email": "camila@example.com", "codigo": "000000"},
+                format="json",
+            )
+            self.assertEqual(r.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(VerificacionRegistroCliente.objects.exists())
+        self.assertFalse(Cliente.objects.exists())
+
     def test_registro_sin_consentimiento_se_rechaza(self):
-        r = self._registrar(acepta_privacidad=False)
+        r = self._iniciar_registro(acepta_privacidad=False)
         self.assertEqual(r.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn("acepta_privacidad", r.data)
         self.assertFalse(Cliente.objects.exists())
+        self.assertFalse(VerificacionRegistroCliente.objects.exists())
 
     def test_correo_repetido_se_rechaza(self):
         self._registrar()
-        r = self._registrar(client=APIClient(), email="CAMILA@example.com")
+        r = self._iniciar_registro(client=APIClient(), email="CAMILA@example.com")
         self.assertEqual(r.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(Cliente.objects.count(), 1)
 
     def test_rut_opcional_valido_o_rechazado(self):
-        r = self._registrar(rut="12.345.678-9")
+        r = self._iniciar_registro(rut="12.345.678-9")
         self.assertEqual(r.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn("rut", r.data)
         r = self._registrar(rut="12.345.678-5")
@@ -105,7 +207,7 @@ class ClientesTests(BaseAPITest):
         self.assertEqual(Cliente.objects.get().rut, "12345678-5")
 
     def test_contrasena_debil_se_rechaza(self):
-        r = self._registrar(password="12345678")
+        r = self._iniciar_registro(password="12345678")
         self.assertEqual(r.status_code, status.HTTP_400_BAD_REQUEST)
 
     def test_ingresar_y_salir(self):
@@ -204,20 +306,55 @@ class ClientesTests(BaseAPITest):
         self.assertEqual(cliente.rut, "12345678-5")
         self.assertEqual(cliente.email, "camila@example.com")  # el correo no se cambia aquí
 
-    def test_borrar_cuenta_pide_contrasena_y_conserva_pedidos(self):
+    def test_borrar_cuenta_pide_motivo_codigo_y_conserva_pedidos(self):
         self._registrar()
         pedido_id = self._pedir(self.web).data["pedido_id"]
-        r = self.web.delete("/api/clientes/yo/", {"password": "incorrecta"}, format="json", **ORIGEN)
+        mail.outbox.clear()
+        r = self.web.delete(
+            "/api/clientes/yo/",
+            {"password": "incorrecta", "motivo": "ya_no_pido"},
+            format="json",
+            **ORIGEN,
+        )
         self.assertEqual(r.status_code, status.HTTP_400_BAD_REQUEST)
-        r = self.web.delete("/api/clientes/yo/", {"password": CLAVE}, format="json", **ORIGEN)
+        r = self.web.delete(
+            "/api/clientes/yo/",
+            {"password": CLAVE, "motivo": "ya_no_pido"},
+            format="json",
+            **ORIGEN,
+        )
+        self.assertEqual(r.status_code, status.HTTP_200_OK, r.data)
+        self.assertTrue(r.data.get("pendiente"))
+        self.assertTrue(Cliente.objects.exists())
+        self.assertEqual(len(mail.outbox), 1)
+        codigo = self._codigo_del_correo()
+        self.assertEqual(VerificacionBorradoCliente.objects.get().motivo, "ya_no_pido")
+        r = self.web.post(
+            "/api/clientes/confirmar-borrado/",
+            {"codigo": codigo},
+            format="json",
+            **ORIGEN,
+        )
         self.assertEqual(r.status_code, status.HTTP_204_NO_CONTENT)
         self.assertFalse(Cliente.objects.exists())
         self.assertIsNone(Pedido.objects.get(pk=pedido_id).cliente)
+
+    def test_borrar_sin_motivo_se_rechaza(self):
+        self._registrar()
+        r = self.web.delete(
+            "/api/clientes/yo/",
+            {"password": CLAVE, "motivo": ""},
+            format="json",
+            **ORIGEN,
+        )
+        self.assertEqual(r.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertTrue(Cliente.objects.exists())
 
     # --- Recuperar contraseña ----------------------------------------------------
 
     def test_recuperar_envia_correo_y_restablece(self):
         self._registrar()
+        mail.outbox.clear()
         r = APIClient().post("/api/clientes/recuperar/", {"email": "camila@example.com"}, format="json")
         self.assertEqual(r.status_code, status.HTTP_200_OK)
         self.assertEqual(len(mail.outbox), 1)

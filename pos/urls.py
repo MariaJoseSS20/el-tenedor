@@ -6,13 +6,17 @@ from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
 from .clientes import (
+    ConfirmarBorradoClienteView,
     IngresoClienteView,
     MisPedidosClienteView,
     PerfilClienteView,
     RecuperarClaveClienteView,
     RegistroClienteView,
+    ReenviarCodigoBorradoView,
+    ReenviarCodigoRegistroView,
     RestablecerClaveClienteView,
     SalidaClienteView,
+    VerificarRegistroClienteView,
 )
 
 from .views import (
@@ -75,9 +79,13 @@ urlpatterns = [
     path("bitacora/", BitacoraListView.as_view(), name="bitacora"),
     # Cuentas de clientes de la página de pedidos (no son usuarios del POS).
     path("clientes/registro/", RegistroClienteView.as_view(), name="cliente-registro"),
+    path("clientes/verificar-registro/", VerificarRegistroClienteView.as_view(), name="cliente-verificar-registro"),
+    path("clientes/reenviar-codigo/", ReenviarCodigoRegistroView.as_view(), name="cliente-reenviar-codigo"),
     path("clientes/ingresar/", IngresoClienteView.as_view(), name="cliente-ingresar"),
     path("clientes/salir/", SalidaClienteView.as_view(), name="cliente-salir"),
     path("clientes/yo/", PerfilClienteView.as_view(), name="cliente-yo"),
+    path("clientes/confirmar-borrado/", ConfirmarBorradoClienteView.as_view(), name="cliente-confirmar-borrado"),
+    path("clientes/reenviar-codigo-borrado/", ReenviarCodigoBorradoView.as_view(), name="cliente-reenviar-codigo-borrado"),
     path("clientes/pedidos/", MisPedidosClienteView.as_view(), name="cliente-pedidos"),
     path("clientes/recuperar/", RecuperarClaveClienteView.as_view(), name="cliente-recuperar"),
     path("clientes/restablecer/", RestablecerClaveClienteView.as_view(), name="cliente-restablecer"),

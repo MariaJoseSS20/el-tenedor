@@ -52,7 +52,7 @@ function conSesion(data) {
 
 export const cuenta = {
   cliente: null,
-  /** null | "ingresar" | "registro" | "recuperar" | "restablecer" | "pedidos" | "datos" | "privacidad" | "borrar" */
+  /** null | "ingresar" | "registro" | "verificar" | "recuperar" | "restablecer" | "pedidos" | "datos" | "privacidad" | "borrar" | "confirmar-borrar" */
   panel: null,
   volverA: null,
   cargando: false,
@@ -236,10 +236,10 @@ function pintarPanelCuenta() {
   else crearOverlayCuenta();
 }
 
-function abrir(panel) {
+function abrir(panel, { aviso = "" } = {}) {
   cuenta.panel = panel;
   cuenta.error = "";
-  cuenta.aviso = "";
+  cuenta.aviso = aviso;
   // Mostrar al tiro el estado actual (cache). No forzar “Cargando…” si ya hay datos:
   // eso + reemplazar el body hacía el parpadeo show/hide/show.
   if (panel === "pedidos") cuenta.cargando = cuenta.pedidos.length === 0;
@@ -316,6 +316,45 @@ async function cargarPedidos() {
   }
   cuenta.cargando = false;
   if (cuenta.panel === "pedidos") pintarListaPedidosEnDom();
+}
+
+async function reenviarCodigoVerificacion() {
+  if (cuenta.cargando || !cuenta.emailBorrador) return;
+  cuenta.error = "";
+  cuenta.aviso = "";
+  limpiarAvisosFormulario();
+  setCargandoFormulario(true);
+  try {
+    const r = await clienteFetch("/api/clientes/reenviar-codigo/", {
+      method: "POST",
+      body: { email: cuenta.emailBorrador },
+    });
+    cuenta.aviso = r?.detail || "Si hay un registro pendiente, te enviamos un código nuevo.";
+    setCargandoFormulario(false);
+    pintarAvisoFormulario("aviso", cuenta.aviso);
+  } catch (err) {
+    cuenta.error = err.message;
+    setCargandoFormulario(false);
+    pintarAvisoFormulario("error", cuenta.error);
+  }
+}
+
+async function reenviarCodigoBorrado() {
+  if (cuenta.cargando) return;
+  cuenta.error = "";
+  cuenta.aviso = "";
+  limpiarAvisosFormulario();
+  setCargandoFormulario(true);
+  try {
+    const r = await clienteFetch("/api/clientes/reenviar-codigo-borrado/", { method: "POST", body: {} });
+    cuenta.aviso = r?.detail || "Te enviamos un código nuevo.";
+    setCargandoFormulario(false);
+    pintarAvisoFormulario("aviso", cuenta.aviso);
+  } catch (err) {
+    cuenta.error = err.message;
+    setCargandoFormulario(false);
+    pintarAvisoFormulario("error", cuenta.error);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -396,6 +435,23 @@ function panelRegistro() {
   };
 }
 
+function panelVerificar() {
+  const correo = cuenta.emailBorrador || "";
+  return {
+    titulo: "Verifica tu correo",
+    cuerpo: `<form id="form-cuenta" data-accion="verificar" novalidate>
+      <p class="pedir-modal-note">Datos recibidos. Te enviamos un código de 6 dígitos a <strong>${escapeHtml(correo)}</strong>. Escríbelo aquí para activar tu cuenta (válido 15 minutos). Revisa también spam.</p>
+      ${campo("c-codigo", "Código", { tipo: "text", auto: "one-time-code", extra: 'required inputmode="numeric" pattern="[0-9]{6}" maxlength="6"' })}
+      ${avisos()}
+      ${boton("Confirmar código")}
+      <p class="cuenta-links">
+        <button type="button" class="cuenta-link" id="btn-reenviar-codigo">Reenviar código</button>
+        <button type="button" class="cuenta-link" data-cuenta-ir="registro">Volver al registro</button>
+      </p>
+    </form>`,
+  };
+}
+
 function panelRecuperar() {
   return {
     titulo: "Recuperar contraseña",
@@ -456,15 +512,49 @@ function panelDatos() {
   };
 }
 
+const MOTIVOS_BORRADO = [
+  ["ya_no_pido", "Ya no hago pedidos aquí"],
+  ["sin_cuenta", "Prefiero pedir sin cuenta"],
+  ["privacidad", "Me preocupa la privacidad de mis datos"],
+  ["problema", "Tuve un problema con un pedido o el servicio"],
+  ["otro", "Otro motivo"],
+];
+
 function panelBorrar() {
+  const opciones = MOTIVOS_BORRADO.map(
+    ([id, label]) => `<label class="cuenta-check">
+        <input type="radio" name="c-motivo" value="${id}" ${id === "ya_no_pido" ? "checked" : ""} />
+        <span>${escapeHtml(label)}</span>
+      </label>`
+  ).join("");
   return {
     titulo: "Eliminar mi cuenta",
     cuerpo: `<form id="form-cuenta" data-accion="borrar" novalidate>
-      <p class="pedir-modal-note">Se borran tu cuenta y tus datos personales. Los pedidos que ya hiciste quedan en el registro del local, sin tu cuenta, porque el local debe conservar sus ventas. Esto no se puede deshacer.</p>
+      <p class="pedir-modal-note">Se borran tu cuenta y tus datos personales. Los pedidos que ya hiciste quedan en el registro del local, sin tu cuenta. Esto no se puede deshacer.</p>
+      <p class="pedir-modal-note"><strong>¿Por qué quieres eliminar tu cuenta?</strong></p>
+      <div class="cuenta-motivos" role="radiogroup" aria-label="Motivo de eliminación">${opciones}</div>
+      ${campo("c-motivo-detalle", "Cuéntanos (si elegiste otro)", { extra: 'maxlength="280" placeholder="Opcional, salvo si elegiste “Otro motivo”"' })}
       ${campo("c-password", "Escribe tu contraseña para confirmar", { tipo: "password", auto: "current-password", extra: "required" })}
       ${avisos()}
-      <button type="submit" class="pedir-btn-primary cuenta-btn-peligro" ${cuenta.cargando ? "disabled" : ""}>Eliminar mi cuenta</button>
+      <button type="submit" class="pedir-btn-primary cuenta-btn-peligro" ${cuenta.cargando ? "disabled" : ""}>Enviar código y continuar</button>
       <p class="cuenta-links"><button type="button" class="cuenta-link" data-cuenta-ir="datos">Volver</button></p>
+    </form>`,
+  };
+}
+
+function panelConfirmarBorrar() {
+  const correo = cuenta.cliente?.email || "";
+  return {
+    titulo: "Confirma la eliminación",
+    cuerpo: `<form id="form-cuenta" data-accion="confirmar-borrar" novalidate>
+      <p class="pedir-modal-note">Te enviamos un código de 6 dígitos a <strong>${escapeHtml(correo)}</strong>. Escríbelo para eliminar tu cuenta de forma definitiva.</p>
+      ${campo("c-codigo", "Código", { tipo: "text", auto: "one-time-code", extra: 'required inputmode="numeric" pattern="[0-9]{6}" maxlength="6"' })}
+      ${avisos()}
+      <button type="submit" class="pedir-btn-primary cuenta-btn-peligro" ${cuenta.cargando ? "disabled" : ""}>Eliminar mi cuenta</button>
+      <p class="cuenta-links">
+        <button type="button" class="cuenta-link" id="btn-reenviar-codigo-borrado">Reenviar código</button>
+        <button type="button" class="cuenta-link" data-cuenta-ir="borrar">Volver</button>
+      </p>
     </form>`,
   };
 }
@@ -495,11 +585,13 @@ function navCuenta(activo) {
 const PANELES = {
   ingresar: panelIngresar,
   registro: panelRegistro,
+  verificar: panelVerificar,
   recuperar: panelRecuperar,
   restablecer: panelRestablecer,
   pedidos: panelPedidos,
   datos: panelDatos,
   borrar: panelBorrar,
+  "confirmar-borrar": panelConfirmarBorrar,
   privacidad: panelPrivacidad,
 };
 
@@ -580,6 +672,14 @@ function bindPanelCuenta() {
         cargarPedidos();
         return;
       }
+      if (e.target.closest("#btn-reenviar-codigo")) {
+        reenviarCodigoVerificacion();
+        return;
+      }
+      if (e.target.closest("#btn-reenviar-codigo-borrado")) {
+        reenviarCodigoBorrado();
+        return;
+      }
       if (e.target.closest("#btn-cuenta-salir")) {
         onSalirCuenta();
       }
@@ -627,22 +727,36 @@ function bindPanelCuenta() {
         });
         cuenta.emailBorrador = "";
         _alIngresar?.(cuenta.cliente);
-        cerrarPanelEnDom();
+        actualizarBotonCuenta();
+        // Misma ventana → Mis pedidos (sin cerrar/recrear el modal).
+        abrir("pedidos");
         return;
       }
       if (accion === "registro") {
         const b = cuenta.borrador;
-        cuenta.cliente = await clienteFetch("/api/clientes/registro/", {
+        const r = await clienteFetch("/api/clientes/registro/", {
           method: "POST",
           body: {
             email: b.email, password, nombre: b.nombre, apellidos: b.apellidos,
             telefono: b.telefono, direccion: b.direccion, rut: b.rut, acepta_privacidad: true,
           },
         });
+        const detalle = r?.detail || "Te enviamos un código a tu correo. Ingrésalo para terminar.";
         cuenta.borrador = {};
+        cuenta.emailBorrador = r?.email || b.email;
+        abrir("verificar", { aviso: detalle });
+        return;
+      }
+      if (accion === "verificar") {
+        const codigo = valor("c-codigo");
+        cuenta.cliente = await clienteFetch("/api/clientes/verificar-registro/", {
+          method: "POST",
+          body: { email: cuenta.emailBorrador, codigo },
+        });
         cuenta.emailBorrador = "";
         _alIngresar?.(cuenta.cliente);
-        cerrarPanelEnDom();
+        actualizarBotonCuenta();
+        abrir("pedidos", { aviso: "¡Cuenta creada correctamente! Ya puedes pedir e ingresar cuando quieras." });
         return;
       }
       if (accion === "recuperar") {
@@ -659,7 +773,8 @@ function bindPanelCuenta() {
         });
         cuenta.tokenRecuperar = "";
         _alIngresar?.(cuenta.cliente);
-        cerrarPanelEnDom();
+        actualizarBotonCuenta();
+        abrir("pedidos");
         return;
       }
       if (accion === "datos") {
@@ -674,7 +789,23 @@ function bindPanelCuenta() {
         return;
       }
       if (accion === "borrar") {
-        await clienteFetch("/api/clientes/yo/", { method: "DELETE", body: { password } });
+        const motivo = document.querySelector('input[name="c-motivo"]:checked')?.value || "";
+        const motivo_detalle = valor("c-motivo-detalle");
+        const r = await clienteFetch("/api/clientes/yo/", {
+          method: "DELETE",
+          body: { password, motivo, motivo_detalle },
+        });
+        abrir("confirmar-borrar", {
+          aviso: r?.detail || "Te enviamos un código a tu correo para confirmar.",
+        });
+        return;
+      }
+      if (accion === "confirmar-borrar") {
+        const codigo = valor("c-codigo");
+        await clienteFetch("/api/clientes/confirmar-borrado/", {
+          method: "POST",
+          body: { codigo },
+        });
         guardarSesion("");
         cuenta.cliente = null;
         cuenta.pedidos = [];

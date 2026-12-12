@@ -46,7 +46,6 @@ import {
   cuenta,
   iniciarCuenta,
   renderBotonCuenta,
-  renderPanelCuenta,
 } from "./cuenta-cliente.js";
 import {
   CATEGORIAS_CARTA as CATEGORIAS,
@@ -1456,9 +1455,24 @@ function renderMain() {
       ${renderShawarmaModal()}
       ${renderRollModal()}
       ${renderGohanModal()}
-      ${renderPanelCuenta()}
     </div>
   `;
+}
+
+/**
+ * La carta vive en #pedir-root; el modal de cuenta es hermano en #app.
+ * Así un render() de la carta no destruye ni reanima el modal.
+ */
+function ensurePedirRoot() {
+  let root = document.getElementById("pedir-root");
+  if (root) return root;
+  const overlay = document.getElementById("cuenta-overlay");
+  app.innerHTML = "";
+  root = document.createElement("div");
+  root.id = "pedir-root";
+  app.appendChild(root);
+  if (overlay) app.appendChild(overlay);
+  return root;
 }
 
 function render({ preserveScroll = true } = {}) {
@@ -1466,7 +1480,7 @@ function render({ preserveScroll = true } = {}) {
   const scrollPedido = preserveScroll
     ? document.querySelector(".pedir-drawer.is-open .pedido-scroll")?.scrollTop ?? 0
     : 0;
-  app.innerHTML = renderMain();
+  ensurePedirRoot().innerHTML = renderMain();
   const pedido = document.querySelector(".pedir-drawer.is-open .pedido-scroll");
   if (pedido) pedido.scrollTop = scrollPedido;
   bind();
@@ -1486,10 +1500,21 @@ function aplicarDatosCliente(c) {
   if (!state.direccion.trim()) state.direccion = c.direccion || "";
 }
 
+/** Rellena inputs del pedido sin remount de la página. */
+function pintarDatosClienteEnDom() {
+  const nombre = document.getElementById("nombre");
+  const telefono = document.getElementById("telefono");
+  const direccion = document.getElementById("direccion");
+  if (nombre && !nombre.value.trim() && state.nombre) nombre.value = state.nombre;
+  if (telefono && !telefono.value.trim() && state.telefono) telefono.value = state.telefono;
+  if (direccion && !direccion.value.trim() && state.direccion) direccion.value = state.direccion;
+}
+
 function bind() {
   bindCuenta(render, (cliente) => {
     syncFormFromDom();
     aplicarDatosCliente(cliente);
+    pintarDatosClienteEnDom();
   });
   document.getElementById("btn-nuevo-pedido")?.addEventListener("click", () => {
     clearTimeout(seguimientoTimer);
@@ -2131,7 +2156,7 @@ setInterval(async () => {
       ...state.productos.filter((p) => p.categoria !== "promociones"),
       ...promociones,
     ];
-    if (state.cartOpen || state.paying || state.addModal || state.shawarmaConfig ||
+    if (cuenta.panel || state.cartOpen || state.paying || state.addModal || state.shawarmaConfig ||
         state.rollConfig || state.gohanConfig || document.activeElement?.matches("input, textarea, select")) {
       document.querySelectorAll("[data-promocion]").forEach((tarjeta) => {
         tarjeta.hidden = !promociones.some((p) => String(p.id) === tarjeta.dataset.promocion);
@@ -2154,7 +2179,7 @@ setInterval(() => {
     const oferta = state.productos.find((p) => String(p.id) === tarjeta.dataset.promocion);
     tarjeta.hidden = !oferta || !promocionVigente(oferta);
   });
-  if (promocionesPorRedibujar && !state.cartOpen && !state.paying && !state.addModal &&
+  if (promocionesPorRedibujar && !cuenta.panel && !state.cartOpen && !state.paying && !state.addModal &&
       !state.shawarmaConfig && !state.rollConfig && !state.gohanConfig &&
       !document.activeElement?.matches("input, textarea, select")) {
     promocionesPorRedibujar = false;

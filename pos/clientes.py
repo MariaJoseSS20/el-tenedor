@@ -6,12 +6,16 @@ sesión es una cookie firmada aparte (`el_tenedor_cliente`). Ninguna ruta del
 personal acepta esa cookie, y estas rutas no aceptan las del personal.
 
 Rutas públicas (prefijo /api/ y /api/v1/):
-  POST   clientes/registro/            crea la cuenta (consentimiento obligatorio)
+  POST   clientes/registro/            inicia el registro y envía un código al correo
+  POST   clientes/verificar-registro/  confirma el código y crea la cuenta
+  POST   clientes/reenviar-codigo/     reenvía un código de verificación
   POST   clientes/ingresar/            inicia sesión con correo y contraseña
   POST   clientes/salir/               cierra la sesión
   GET    clientes/yo/                  datos del cliente con sesión
   PATCH  clientes/yo/                  actualiza nombre, apellidos, teléfono, dirección y RUT
-  DELETE clientes/yo/                  borra la cuenta (sus pedidos quedan, sin la cuenta)
+  DELETE clientes/yo/                  pide borrar: valida clave y envía código al correo
+  POST   clientes/confirmar-borrado/   confirma el código y borra la cuenta
+  POST   clientes/reenviar-codigo-borrado/  reenvía el código de borrado
   GET    clientes/pedidos/             sus pedidos con el estado de cada uno
   POST   clientes/recuperar/           envía un correo con un enlace para cambiar la contraseña
   POST   clientes/restablecer/         cambia la contraseña con el enlace del correo
@@ -30,6 +34,7 @@ import secrets
 from datetime import timedelta
 
 from django.conf import settings
+from django.contrib.auth.hashers import make_password
 from django.contrib.auth.password_validation import validate_password
 from django.core import signing
 from django.core.exceptions import ValidationError as DjangoValidationError
@@ -44,7 +49,13 @@ from rest_framework.views import APIView
 
 from config.auth_cookies import _cookie_options, _origen_permitido
 
-from .models import Cliente, Pedido, RecuperacionClaveCliente
+from .models import (
+    Cliente,
+    Pedido,
+    RecuperacionClaveCliente,
+    VerificacionBorradoCliente,
+    VerificacionRegistroCliente,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +66,8 @@ SESION_HEADER = "HTTP_X_CLIENTE_SESION"
 SESION_SALT = "pos.clientes.sesion"
 SESION_DIAS = 30
 RECUPERACION_MINUTOS = 60
+VERIFICACION_MINUTOS = 15
+VERIFICACION_MAX_INTENTOS = 5
 
 
 # ---------------------------------------------------------------------------
@@ -288,6 +301,8 @@ def _resumen_pedido(pedido: Pedido) -> dict:
 
 
 class RegistroClienteView(_VistaCliente):
+    """Guarda el registro pendiente y envía un código OTP al correo. Aún no crea la cuenta."""
+
     throttle_classes = [ClientesThrottle]
 
     def post(self, request):
@@ -296,11 +311,115 @@ class RegistroClienteView(_VistaCliente):
         datos = dict(serializer.validated_data)
         password = datos.pop("password")
         datos.pop("acepta_privacidad")
-        cliente = Cliente(**datos, acepta_privacidad_en=timezone.now(), ultimo_ingreso=timezone.now())
-        cliente.set_password(password)
-        cliente.save()
-        respuesta = Response(PerfilClienteSerializer(cliente).data, status=status.HTTP_201_CREATED)
-        return poner_sesion(respuesta, cliente)
+        codigo = _guardar_verificacion_pendiente(datos, password)
+        try:
+            _enviar_codigo_verificacion(datos["email"], datos["nombre"], codigo)
+        except Exception:  # noqa: BLE001 — servidor de correo
+            logger.exception("No se pudo enviar el código de verificación a %s", datos["email"])
+            VerificacionRegistroCliente.objects.filter(email__iexact=datos["email"]).delete()
+            return Response(
+                {"detail": "No pudimos enviar el correo. Revisa el correo e intenta de nuevo en un momento."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        return Response(
+            {
+                "detail": "Te enviamos un código a tu correo. Ingrésalo para terminar de crear tu cuenta.",
+                "pendiente": True,
+                "email": datos["email"],
+            }
+        )
+
+
+class VerificarRegistroClienteView(_VistaCliente):
+    throttle_classes = [ClientesThrottle]
+
+    def post(self, request):
+        email = str(request.data.get("email") or "").strip().lower()
+        codigo = str(request.data.get("codigo") or "").strip()
+        if not email or not codigo:
+            return Response(
+                {"detail": "Escribe el correo y el código de 6 dígitos."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        with transaction.atomic():
+            pendiente = (
+                VerificacionRegistroCliente.objects.select_for_update()
+                .filter(email__iexact=email)
+                .first()
+            )
+            if pendiente is None:
+                return Response(
+                    {"detail": "No hay un registro pendiente para ese correo. Vuelve a crear la cuenta."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if pendiente.expira_en < timezone.now():
+                pendiente.delete()
+                return Response(
+                    {"detail": "El código venció. Vuelve a crear la cuenta o pide un código nuevo."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if _hash_token(codigo) != pendiente.codigo_hash:
+                pendiente.intentos += 1
+                if pendiente.intentos >= VERIFICACION_MAX_INTENTOS:
+                    pendiente.delete()
+                    return Response(
+                        {"detail": "Demasiados intentos. Vuelve a crear la cuenta para pedir un código nuevo."},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                pendiente.save(update_fields=["intentos"])
+                return Response(
+                    {"detail": "El código no es correcto. Revisa el correo e intenta de nuevo."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if Cliente.objects.filter(email__iexact=pendiente.email).exists():
+                pendiente.delete()
+                return Response(
+                    {"detail": "Ya existe una cuenta con ese correo. Ingresa o recupera tu contraseña."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            ahora = timezone.now()
+            cliente = Cliente(
+                email=pendiente.email,
+                password=pendiente.password,
+                nombre=pendiente.nombre,
+                apellidos=pendiente.apellidos,
+                telefono=pendiente.telefono,
+                direccion=pendiente.direccion,
+                rut=pendiente.rut,
+                acepta_privacidad_en=ahora,
+                ultimo_ingreso=ahora,
+            )
+            cliente.save()
+            pendiente.delete()
+        return poner_sesion(
+            Response(PerfilClienteSerializer(cliente).data, status=status.HTTP_201_CREATED),
+            cliente,
+        )
+
+
+class ReenviarCodigoRegistroView(_VistaCliente):
+    throttle_classes = [ClientesThrottle]
+
+    def post(self, request):
+        email = str(request.data.get("email") or "").strip().lower()
+        pendiente = VerificacionRegistroCliente.objects.filter(email__iexact=email).first() if email else None
+        if pendiente is not None:
+            codigo = _generar_codigo_otp()
+            pendiente.codigo_hash = _hash_token(codigo)
+            pendiente.expira_en = timezone.now() + timedelta(minutes=VERIFICACION_MINUTOS)
+            pendiente.intentos = 0
+            pendiente.save(update_fields=["codigo_hash", "expira_en", "intentos"])
+            try:
+                _enviar_codigo_verificacion(pendiente.email, pendiente.nombre, codigo)
+            except Exception:  # noqa: BLE001
+                logger.exception("No se pudo reenviar el código de verificación a %s", pendiente.email)
+                return Response(
+                    {"detail": "No pudimos enviar el correo. Intenta de nuevo en un momento."},
+                    status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                )
+        return Response(
+            {"detail": "Si hay un registro pendiente, te enviamos un código nuevo a ese correo."}
+        )
 
 
 class IngresoClienteView(_VistaCliente):
@@ -342,7 +461,7 @@ class PerfilClienteView(_VistaCliente):
         return Response(serializer.data)
 
     def delete(self, request):
-        """Derecho a suprimir: borra la cuenta. Los pedidos quedan registrados sin la cuenta."""
+        """Pide borrar la cuenta: motivo + contraseña, luego envía un código al correo."""
         cliente, error = self.cliente_o_401(request)
         if error:
             return error
@@ -352,8 +471,114 @@ class PerfilClienteView(_VistaCliente):
                 {"detail": "Escribe tu contraseña para confirmar."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        cliente.delete()
+        try:
+            motivo, detalle = _normalizar_motivo_borrado(
+                str(request.data.get("motivo") or ""),
+                str(request.data.get("motivo_detalle") or ""),
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        codigo = _guardar_verificacion_borrado(
+            cliente, motivo=motivo, motivo_detalle=detalle
+        )
+        try:
+            _enviar_codigo_borrado(cliente.email, cliente.nombre, codigo)
+        except Exception:  # noqa: BLE001
+            logger.exception("No se pudo enviar el código de borrado a %s", cliente.pk)
+            VerificacionBorradoCliente.objects.filter(cliente=cliente).delete()
+            return Response(
+                {"detail": "No pudimos enviar el correo. Intenta de nuevo en un momento."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        return Response(
+            {
+                "detail": "Te enviamos un código a tu correo. Ingrésalo para eliminar la cuenta.",
+                "pendiente": True,
+            }
+        )
+
+
+class ConfirmarBorradoClienteView(_VistaCliente):
+    throttle_classes = [ClientesThrottle]
+
+    def post(self, request):
+        cliente, error = self.cliente_o_401(request)
+        if error:
+            return error
+        codigo = str(request.data.get("codigo") or "").strip()
+        if not codigo:
+            return Response(
+                {"detail": "Escribe el código de 6 dígitos."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        with transaction.atomic():
+            pendiente = (
+                VerificacionBorradoCliente.objects.select_for_update()
+                .filter(cliente=cliente)
+                .first()
+            )
+            if pendiente is None:
+                return Response(
+                    {"detail": "No hay una eliminación pendiente. Vuelve a pedirlo."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if pendiente.expira_en < timezone.now():
+                pendiente.delete()
+                return Response(
+                    {"detail": "El código venció. Vuelve a pedir eliminar la cuenta."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if _hash_token(codigo) != pendiente.codigo_hash:
+                pendiente.intentos += 1
+                if pendiente.intentos >= VERIFICACION_MAX_INTENTOS:
+                    pendiente.delete()
+                    return Response(
+                        {"detail": "Demasiados intentos. Vuelve a pedir eliminar la cuenta."},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                pendiente.save(update_fields=["intentos"])
+                return Response(
+                    {"detail": "El código no es correcto. Revisa el correo e intenta de nuevo."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            logger.info(
+                "Cliente %s eliminó su cuenta. Motivo=%s detalle=%s",
+                cliente.pk,
+                pendiente.motivo,
+                pendiente.motivo_detalle,
+            )
+            pendiente.delete()
+            cliente.delete()
         return quitar_sesion(Response(status=status.HTTP_204_NO_CONTENT))
+
+
+class ReenviarCodigoBorradoView(_VistaCliente):
+    throttle_classes = [ClientesThrottle]
+
+    def post(self, request):
+        cliente, error = self.cliente_o_401(request)
+        if error:
+            return error
+        pendiente = VerificacionBorradoCliente.objects.filter(cliente=cliente).first()
+        if pendiente is None:
+            return Response(
+                {"detail": "No hay una eliminación pendiente. Vuelve a pedir eliminar la cuenta."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        codigo = _guardar_verificacion_borrado(
+            cliente,
+            motivo=pendiente.motivo,
+            motivo_detalle=pendiente.motivo_detalle,
+        )
+        try:
+            _enviar_codigo_borrado(cliente.email, cliente.nombre, codigo)
+        except Exception:  # noqa: BLE001
+            logger.exception("No se pudo reenviar el código de borrado a %s", cliente.pk)
+            return Response(
+                {"detail": "No pudimos enviar el correo. Intenta de nuevo en un momento."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        return Response({"detail": "Te enviamos un código nuevo a tu correo."})
 
 
 class MisPedidosClienteView(_VistaCliente):
@@ -370,6 +595,96 @@ class MisPedidosClienteView(_VistaCliente):
 
 def _hash_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def _generar_codigo_otp() -> str:
+    return f"{secrets.randbelow(1_000_000):06d}"
+
+
+def _enviar_codigo_verificacion(email: str, nombre: str, codigo: str) -> None:
+    send_mail(
+        "El Tenedor: tu código de verificación",
+        (
+            f"Hola {nombre}:\n\n"
+            "Para terminar de crear tu cuenta en El Tenedor, ingresa este código "
+            f"en la página (válido {VERIFICACION_MINUTOS} minutos):\n\n"
+            f"  {codigo}\n\n"
+            "Si no pediste crear una cuenta, ignora este correo.\n"
+        ),
+        settings.DEFAULT_FROM_EMAIL,
+        [email],
+        fail_silently=False,
+    )
+
+
+def _enviar_codigo_borrado(email: str, nombre: str, codigo: str) -> None:
+    send_mail(
+        "El Tenedor: confirma eliminar tu cuenta",
+        (
+            f"Hola {nombre}:\n\n"
+            "Pediste eliminar tu cuenta en El Tenedor. Para confirmarlo, ingresa este código "
+            f"en la página (válido {VERIFICACION_MINUTOS} minutos):\n\n"
+            f"  {codigo}\n\n"
+            "Si no fuiste tú, ignora este correo: tu cuenta no se borra.\n"
+        ),
+        settings.DEFAULT_FROM_EMAIL,
+        [email],
+        fail_silently=False,
+    )
+
+
+MOTIVOS_BORRADO = {
+    "ya_no_pido": "Ya no hago pedidos aquí",
+    "sin_cuenta": "Prefiero pedir sin cuenta",
+    "privacidad": "Me preocupa la privacidad de mis datos",
+    "problema": "Tuve un problema con un pedido o el servicio",
+    "otro": "Otro motivo",
+}
+
+
+def _normalizar_motivo_borrado(motivo: str, detalle: str) -> tuple[str, str]:
+    motivo = (motivo or "").strip()
+    detalle = (detalle or "").strip()[:280]
+    if motivo not in MOTIVOS_BORRADO:
+        raise ValueError("Elige por qué quieres eliminar tu cuenta.")
+    if motivo == "otro" and len(detalle) < 3:
+        raise ValueError("Cuéntanos brevemente el motivo.")
+    return motivo, detalle if motivo == "otro" else ""
+
+
+def _guardar_verificacion_borrado(
+    cliente: Cliente, *, motivo: str = "", motivo_detalle: str = ""
+) -> str:
+    codigo = _generar_codigo_otp()
+    VerificacionBorradoCliente.objects.filter(cliente=cliente).delete()
+    VerificacionBorradoCliente.objects.create(
+        cliente=cliente,
+        motivo=motivo,
+        motivo_detalle=motivo_detalle,
+        codigo_hash=_hash_token(codigo),
+        expira_en=timezone.now() + timedelta(minutes=VERIFICACION_MINUTOS),
+        intentos=0,
+    )
+    return codigo
+
+
+def _guardar_verificacion_pendiente(datos: dict, password: str) -> str:
+    """Crea/reemplaza el pendiente y devuelve el código en claro (solo para enviarlo)."""
+    codigo = _generar_codigo_otp()
+    VerificacionRegistroCliente.objects.filter(email__iexact=datos["email"]).delete()
+    VerificacionRegistroCliente.objects.create(
+        email=datos["email"],
+        password=make_password(password),
+        nombre=datos["nombre"],
+        apellidos=datos["apellidos"],
+        telefono=datos["telefono"],
+        direccion=datos.get("direccion") or "",
+        rut=datos.get("rut") or "",
+        codigo_hash=_hash_token(codigo),
+        expira_en=timezone.now() + timedelta(minutes=VERIFICACION_MINUTOS),
+        intentos=0,
+    )
+    return codigo
 
 
 class RecuperarClaveClienteView(_VistaCliente):

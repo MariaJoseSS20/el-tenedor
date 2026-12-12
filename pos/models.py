@@ -1516,3 +1516,58 @@ class RecuperacionClaveCliente(models.Model):
         ordering = ["-creado_en"]
         verbose_name = "recuperación de contraseña de cliente"
         verbose_name_plural = "recuperaciones de contraseña de clientes"
+
+
+class VerificacionRegistroCliente(models.Model):
+    """
+    Registro pendiente hasta que el correo confirme el código OTP.
+
+    No es una cuenta usable: el Cliente se crea solo al verificar el código.
+    """
+
+    email = models.EmailField(unique=True)
+    password = models.CharField(max_length=128)
+    nombre = models.CharField(max_length=60)
+    apellidos = models.CharField(max_length=80)
+    telefono = models.CharField(max_length=30)
+    direccion = models.CharField(max_length=255, blank=True, default="")
+    rut = models.CharField(max_length=12, blank=True, default="")
+    codigo_hash = models.CharField(max_length=64)
+    expira_en = models.DateTimeField()
+    intentos = models.PositiveSmallIntegerField(default=0)
+    creado_en = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-creado_en"]
+        verbose_name = "verificación de registro de cliente"
+        verbose_name_plural = "verificaciones de registro de clientes"
+
+    def __str__(self):
+        return f"Pendiente <{self.email}>"
+
+
+class VerificacionBorradoCliente(models.Model):
+    """Código OTP para confirmar el borrado de una cuenta de cliente."""
+
+    cliente = models.OneToOneField(
+        Cliente, on_delete=models.CASCADE, related_name="verificacion_borrado",
+    )
+    motivo = models.CharField(
+        max_length=40,
+        blank=True,
+        default="",
+        help_text="Por qué el cliente quiere eliminar la cuenta.",
+    )
+    motivo_detalle = models.CharField(max_length=280, blank=True, default="")
+    codigo_hash = models.CharField(max_length=64)
+    expira_en = models.DateTimeField()
+    intentos = models.PositiveSmallIntegerField(default=0)
+    creado_en = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-creado_en"]
+        verbose_name = "verificación de borrado de cliente"
+        verbose_name_plural = "verificaciones de borrado de clientes"
+
+    def __str__(self):
+        return f"Borrado pendiente <{self.cliente.email}>"

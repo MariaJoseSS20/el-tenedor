@@ -1736,7 +1736,8 @@ select {
 }
 
 /* —— Pedidos web (/pedir.html) —— */
-.pedir-app {
+/* Variables en #app para que el modal de cuenta (hermano de la carta) también las herede. */
+#app:has(.pedir-app) {
   --pedir-paper: #fffaf7;
   --pedir-ink: #1a1a4b;
   --pedir-soft: #ffe8e0;
@@ -1748,6 +1749,9 @@ select {
   --pedir-spice: #ffe0d4;
   --pedir-coral: #ffd9d2;
   --pedir-sea: #dceef5;
+}
+
+.pedir-app {
   min-height: 100vh;
   background:
     radial-gradient(ellipse 90% 55% at 0% -5%, rgba(227, 27, 35, 0.12), transparent 52%),
@@ -2704,7 +2708,7 @@ select {
   max-height: min(90dvh, calc(100dvh - 36px), 720px);
   overflow: auto;
   overscroll-behavior-y: contain;
-  background: var(--pedir-paper);
+  background: var(--pedir-paper, #fffaf7);
   border-radius: 24px;
   box-shadow: 0 24px 60px rgba(26, 26, 75, 0.28);
   animation: pedir-modal-in 0.28s cubic-bezier(0.22, 1, 0.36, 1);
@@ -3692,6 +3696,19 @@ p.promo-descripcion,
 
 .cuenta-ayuda {
   color: rgba(26, 26, 75, 0.6) !important;
+}
+
+.cuenta-motivos {
+  display: grid;
+  gap: 6px;
+  margin: 0 0 14px;
+}
+
+.cuenta-motivos .cuenta-check {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: rgba(26, 26, 75, 0.04);
 }
 
 .cuenta-check {
