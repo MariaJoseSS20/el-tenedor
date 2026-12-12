@@ -85,6 +85,48 @@ function setCargandoFormulario(activo) {
   }
 }
 
+function limpiarAvisosFormulario() {
+  document.querySelector("#form-cuenta .cuenta-error")?.remove();
+  document.querySelector("#form-cuenta .cuenta-aviso")?.remove();
+}
+
+function pintarAvisoFormulario(tipo, texto) {
+  const form = document.getElementById("form-cuenta");
+  if (!form || !texto) return;
+  limpiarAvisosFormulario();
+  const p = document.createElement("p");
+  p.className = tipo === "error" ? "cuenta-error" : "cuenta-aviso";
+  p.setAttribute("role", tipo === "error" ? "alert" : "status");
+  p.textContent = texto;
+  const btn = form.querySelector('button[type="submit"]');
+  if (btn) btn.before(p);
+  else form.append(p);
+}
+
+/** Actualiza el botón del header sin remount de toda la página. */
+function actualizarBotonCuenta() {
+  const btn = document.getElementById("btn-cuenta");
+  if (!btn) return;
+  if (cuenta.cliente) {
+    btn.classList.add("is-on");
+    btn.innerHTML = `<span>Mi cuenta</span><strong>${escapeHtml(cuenta.cliente.nombre)}</strong>`;
+  } else {
+    btn.classList.remove("is-on");
+    btn.innerHTML = `<span>Cuenta</span><strong>Ingresar</strong>`;
+  }
+}
+
+/** Cierra el modal de cuenta sin redibujar carta/pedido (evita el flash al ingresar). */
+function cerrarPanelEnDom() {
+  cuenta.panel = null;
+  cuenta.error = "";
+  cuenta.aviso = "";
+  cuenta.volverA = null;
+  cuenta.cargando = false;
+  document.getElementById("cuenta-overlay")?.remove();
+  actualizarBotonCuenta();
+}
+
 const ESTADOS = {
   por_aceptar: ["Por confirmar", "is-espera"],
   esperando_pago: ["Esperando pago", "is-espera"],
@@ -467,7 +509,7 @@ export function bindCuenta(render, alIngresar) {
     guardarSesion("");
     cuenta.cliente = null;
     cuenta.pedidos = [];
-    cerrar(render);
+    cerrarPanelEnDom();
   });
 
   document.getElementById("form-cuenta")?.addEventListener("submit", async (e) => {
@@ -476,18 +518,19 @@ export function bindCuenta(render, alIngresar) {
     const accion = e.currentTarget.dataset.accion;
     cuenta.error = "";
     cuenta.aviso = "";
+    limpiarAvisosFormulario();
 
     if (accion === "registro") {
       guardarBorrador();
       if (!cuenta.borrador.acepta) {
         cuenta.error = "Para crear tu cuenta debes aceptar la política de privacidad.";
-        render();
+        pintarAvisoFormulario("error", cuenta.error);
         return;
       }
     }
     if (accion === "restablecer" && valor("c-password") !== valor("c-password2")) {
       cuenta.error = "Las contraseñas no coinciden.";
-      render();
+      pintarAvisoFormulario("error", cuenta.error);
       return;
     }
 
@@ -501,7 +544,6 @@ export function bindCuenta(render, alIngresar) {
       rut: valor("c-rut"),
     };
     if (email) cuenta.emailBorrador = email;
-    // Solo deshabilita el form: un render() aquí re-montaba todo el modal y parpadeaba.
     setCargandoFormulario(true);
     try {
       if (accion === "ingresar") {
@@ -510,9 +552,11 @@ export function bindCuenta(render, alIngresar) {
           body: { email, password },
         });
         cuenta.emailBorrador = "";
-        cuenta.panel = null;
         alIngresar?.(cuenta.cliente);
-      } else if (accion === "registro") {
+        cerrarPanelEnDom();
+        return;
+      }
+      if (accion === "registro") {
         const b = cuenta.borrador;
         cuenta.cliente = await clienteFetch("/api/clientes/registro/", {
           method: "POST",
@@ -523,35 +567,55 @@ export function bindCuenta(render, alIngresar) {
         });
         cuenta.borrador = {};
         cuenta.emailBorrador = "";
-        cuenta.panel = null;
         alIngresar?.(cuenta.cliente);
-      } else if (accion === "recuperar") {
+        cerrarPanelEnDom();
+        return;
+      }
+      if (accion === "recuperar") {
         const r = await clienteFetch("/api/clientes/recuperar/", { method: "POST", body: { email } });
         cuenta.aviso = r?.detail || "Revisa tu correo.";
-      } else if (accion === "restablecer") {
+        setCargandoFormulario(false);
+        pintarAvisoFormulario("aviso", cuenta.aviso);
+        return;
+      }
+      if (accion === "restablecer") {
         cuenta.cliente = await clienteFetch("/api/clientes/restablecer/", {
           method: "POST",
           body: { token: cuenta.tokenRecuperar, password },
         });
         cuenta.tokenRecuperar = "";
-        cuenta.panel = null;
         alIngresar?.(cuenta.cliente);
-      } else if (accion === "datos") {
+        cerrarPanelEnDom();
+        return;
+      }
+      if (accion === "datos") {
         cuenta.cliente = await clienteFetch("/api/clientes/yo/", {
           method: "PATCH",
           body: datosPerfil,
         });
         cuenta.aviso = "Datos guardados.";
-      } else if (accion === "borrar") {
+        setCargandoFormulario(false);
+        actualizarBotonCuenta();
+        pintarAvisoFormulario("aviso", cuenta.aviso);
+        return;
+      }
+      if (accion === "borrar") {
         await clienteFetch("/api/clientes/yo/", { method: "DELETE", body: { password } });
         guardarSesion("");
         cuenta.cliente = null;
         cuenta.pedidos = [];
-        cuenta.panel = null;
+        cerrarPanelEnDom();
+        return;
       }
     } catch (err) {
-      if (err.status === 401) cuenta.cliente = null;
+      if (err.status === 401) {
+        cuenta.cliente = null;
+        actualizarBotonCuenta();
+      }
       cuenta.error = err.message;
+      setCargandoFormulario(false);
+      pintarAvisoFormulario("error", cuenta.error);
+      return;
     }
     cuenta.cargando = false;
     render();
