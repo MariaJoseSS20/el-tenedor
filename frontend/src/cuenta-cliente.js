@@ -193,24 +193,56 @@ export async function iniciarCuenta(render) {
 let _render = null;
 let _alIngresar = null;
 
-/** Monta o reemplaza solo #cuenta-overlay; no toca carta ni pedido. */
-function montarPanelCuenta() {
+/** Inserta el overlay por primera vez (sin tocar carta/pedido). */
+function crearOverlayCuenta() {
   const html = renderPanelCuenta().trim();
-  const existing = document.getElementById("cuenta-overlay");
-  if (!html) {
-    existing?.remove();
+  if (!html) return;
+  document.getElementById("app")?.insertAdjacentHTML("beforeend", html);
+  bindPanelCuenta();
+}
+
+/**
+ * Actualiza título/cuerpo del modal sin recrear el backdrop.
+ * Recrear el overlay entero (outerHTML) provocaba el parpadeo show/hide/show.
+ */
+function refrescarContenidoPanel() {
+  const fn = PANELES[cuenta.panel];
+  if (!fn) return;
+  const overlay = document.getElementById("cuenta-overlay");
+  if (!overlay) {
+    crearOverlayCuenta();
     return;
   }
-  if (existing) existing.outerHTML = html;
-  else document.getElementById("app")?.insertAdjacentHTML("beforeend", html);
+  const { titulo, cuerpo } = fn();
+  const kicker = overlay.querySelector(".pedir-modal-kicker");
+  const h2 = overlay.querySelector("#cuenta-titulo");
+  const body = overlay.querySelector(".pedir-modal-body");
+  if (kicker) {
+    kicker.textContent = cuenta.cliente
+      ? `Hola, ${cuenta.cliente.nombre}`
+      : "Tu cuenta en El Tenedor";
+  }
+  if (h2) h2.textContent = titulo;
+  if (body) body.innerHTML = cuerpo;
   bindPanelCuenta();
+}
+
+function pintarPanelCuenta() {
+  if (!cuenta.panel) {
+    document.getElementById("cuenta-overlay")?.remove();
+    return;
+  }
+  if (document.getElementById("cuenta-overlay")) refrescarContenidoPanel();
+  else crearOverlayCuenta();
 }
 
 function abrir(panel) {
   cuenta.panel = panel;
   cuenta.error = "";
   cuenta.aviso = "";
-  montarPanelCuenta();
+  // Si vamos a pedidos, el primer paint ya muestra “Cargando…” (un solo montaje).
+  if (panel === "pedidos") cuenta.cargando = true;
+  pintarPanelCuenta();
   if (panel === "pedidos") cargarPedidos();
   setTimeout(() => document.querySelector("#cuenta-overlay input:not([type=checkbox])")?.focus(), 0);
 }
@@ -225,8 +257,6 @@ async function cargarPedidos() {
   if (btn) {
     btn.disabled = true;
     btn.textContent = "Actualizando…";
-  } else {
-    montarPanelCuenta();
   }
   try {
     cuenta.pedidos = await clienteFetch("/api/clientes/pedidos/");
@@ -239,7 +269,7 @@ async function cargarPedidos() {
     cuenta.error = e.message;
   }
   cuenta.cargando = false;
-  if (cuenta.panel === "pedidos") montarPanelCuenta();
+  if (cuenta.panel === "pedidos") refrescarContenidoPanel();
 }
 
 // ---------------------------------------------------------------------------
@@ -490,34 +520,49 @@ function guardarBorrador() {
   };
 }
 
-/** Eventos del overlay (se re-enganchan cada vez que se monta el modal). */
+async function onSalirCuenta() {
+  try {
+    await clienteFetch("/api/clientes/salir/", { method: "POST" });
+  } catch {
+    /* la cookie igual se borra al expirar */
+  }
+  guardarSesion("");
+  cuenta.cliente = null;
+  cuenta.pedidos = [];
+  cerrarPanelEnDom();
+}
+
+/** Eventos del overlay: delegación una vez + submit del form actual. */
 function bindPanelCuenta() {
-  document.getElementById("btn-cerrar-cuenta")?.addEventListener("click", () => cerrar());
-  document.getElementById("cuenta-overlay")?.addEventListener("click", (e) => {
-    if (e.target.id === "cuenta-overlay") cerrar();
-  });
-  document.querySelectorAll("[data-cuenta-ir]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const destino = btn.dataset.cuentaIr;
-      if (destino === "privacidad") {
-        guardarBorrador();
-        cuenta.volverA = cuenta.panel;
+  const overlay = document.getElementById("cuenta-overlay");
+  if (!overlay) return;
+
+  if (overlay.dataset.bound !== "1") {
+    overlay.dataset.bound = "1";
+    overlay.addEventListener("click", (e) => {
+      if (e.target.id === "cuenta-overlay" || e.target.closest("#btn-cerrar-cuenta")) {
+        cerrar();
+        return;
       }
-      abrir(destino);
+      const ir = e.target.closest("[data-cuenta-ir]");
+      if (ir) {
+        const destino = ir.dataset.cuentaIr;
+        if (destino === "privacidad") {
+          guardarBorrador();
+          cuenta.volverA = cuenta.panel;
+        }
+        abrir(destino);
+        return;
+      }
+      if (e.target.closest("#btn-cuenta-actualizar")) {
+        cargarPedidos();
+        return;
+      }
+      if (e.target.closest("#btn-cuenta-salir")) {
+        onSalirCuenta();
+      }
     });
-  });
-  document.getElementById("btn-cuenta-actualizar")?.addEventListener("click", () => cargarPedidos());
-  document.getElementById("btn-cuenta-salir")?.addEventListener("click", async () => {
-    try {
-      await clienteFetch("/api/clientes/salir/", { method: "POST" });
-    } catch {
-      /* la cookie igual se borra al expirar */
-    }
-    guardarSesion("");
-    cuenta.cliente = null;
-    cuenta.pedidos = [];
-    cerrarPanelEnDom();
-  });
+  }
 
   document.getElementById("form-cuenta")?.addEventListener("submit", async (e) => {
     e.preventDefault();
