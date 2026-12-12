@@ -189,44 +189,57 @@ export async function iniciarCuenta(render) {
   render();
 }
 
-function abrir(panel, render) {
+/** Callbacks del último bindCuenta (para abrir/cambiar panel sin remount global). */
+let _render = null;
+let _alIngresar = null;
+
+/** Monta o reemplaza solo #cuenta-overlay; no toca carta ni pedido. */
+function montarPanelCuenta() {
+  const html = renderPanelCuenta().trim();
+  const existing = document.getElementById("cuenta-overlay");
+  if (!html) {
+    existing?.remove();
+    return;
+  }
+  if (existing) existing.outerHTML = html;
+  else document.getElementById("app")?.insertAdjacentHTML("beforeend", html);
+  bindPanelCuenta();
+}
+
+function abrir(panel) {
   cuenta.panel = panel;
   cuenta.error = "";
   cuenta.aviso = "";
-  render();
-  if (panel === "pedidos") cargarPedidos(render);
+  montarPanelCuenta();
+  if (panel === "pedidos") cargarPedidos();
   setTimeout(() => document.querySelector("#cuenta-overlay input:not([type=checkbox])")?.focus(), 0);
 }
 
-function cerrar(render) {
-  cuenta.panel = null;
-  cuenta.error = "";
-  cuenta.aviso = "";
-  cuenta.volverA = null;
-  render();
+function cerrar() {
+  cerrarPanelEnDom();
 }
 
-async function cargarPedidos(render) {
-  const primeraCarga = !cuenta.pedidos.length;
+async function cargarPedidos() {
   cuenta.cargando = true;
-  if (primeraCarga) {
-    render();
+  const btn = document.getElementById("btn-cuenta-actualizar");
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Actualizando…";
   } else {
-    const btn = document.getElementById("btn-cuenta-actualizar");
-    if (btn) {
-      btn.disabled = true;
-      btn.textContent = "Actualizando…";
-    }
+    montarPanelCuenta();
   }
   try {
     cuenta.pedidos = await clienteFetch("/api/clientes/pedidos/");
     cuenta.error = "";
   } catch (e) {
-    if (e.status === 401) cuenta.cliente = null;
+    if (e.status === 401) {
+      cuenta.cliente = null;
+      actualizarBotonCuenta();
+    }
     cuenta.error = e.message;
   }
   cuenta.cargando = false;
-  render();
+  if (cuenta.panel === "pedidos") montarPanelCuenta();
 }
 
 // ---------------------------------------------------------------------------
@@ -477,17 +490,11 @@ function guardarBorrador() {
   };
 }
 
-/**
- * @param render vuelve a dibujar la página
- * @param alIngresar(cliente) se llama cuando el cliente inicia sesión o crea su cuenta
- */
-export function bindCuenta(render, alIngresar) {
-  document.getElementById("btn-cuenta")?.addEventListener("click", () =>
-    abrir(cuenta.cliente ? "pedidos" : "ingresar", render)
-  );
-  document.getElementById("btn-cerrar-cuenta")?.addEventListener("click", () => cerrar(render));
+/** Eventos del overlay (se re-enganchan cada vez que se monta el modal). */
+function bindPanelCuenta() {
+  document.getElementById("btn-cerrar-cuenta")?.addEventListener("click", () => cerrar());
   document.getElementById("cuenta-overlay")?.addEventListener("click", (e) => {
-    if (e.target.id === "cuenta-overlay") cerrar(render);
+    if (e.target.id === "cuenta-overlay") cerrar();
   });
   document.querySelectorAll("[data-cuenta-ir]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -496,10 +503,10 @@ export function bindCuenta(render, alIngresar) {
         guardarBorrador();
         cuenta.volverA = cuenta.panel;
       }
-      abrir(destino, render);
+      abrir(destino);
     });
   });
-  document.getElementById("btn-cuenta-actualizar")?.addEventListener("click", () => cargarPedidos(render));
+  document.getElementById("btn-cuenta-actualizar")?.addEventListener("click", () => cargarPedidos());
   document.getElementById("btn-cuenta-salir")?.addEventListener("click", async () => {
     try {
       await clienteFetch("/api/clientes/salir/", { method: "POST" });
@@ -552,7 +559,7 @@ export function bindCuenta(render, alIngresar) {
           body: { email, password },
         });
         cuenta.emailBorrador = "";
-        alIngresar?.(cuenta.cliente);
+        _alIngresar?.(cuenta.cliente);
         cerrarPanelEnDom();
         return;
       }
@@ -567,7 +574,7 @@ export function bindCuenta(render, alIngresar) {
         });
         cuenta.borrador = {};
         cuenta.emailBorrador = "";
-        alIngresar?.(cuenta.cliente);
+        _alIngresar?.(cuenta.cliente);
         cerrarPanelEnDom();
         return;
       }
@@ -584,7 +591,7 @@ export function bindCuenta(render, alIngresar) {
           body: { token: cuenta.tokenRecuperar, password },
         });
         cuenta.tokenRecuperar = "";
-        alIngresar?.(cuenta.cliente);
+        _alIngresar?.(cuenta.cliente);
         cerrarPanelEnDom();
         return;
       }
@@ -618,6 +625,19 @@ export function bindCuenta(render, alIngresar) {
       return;
     }
     cuenta.cargando = false;
-    render();
+    if (_render) _render();
   });
+}
+
+/**
+ * @param render vuelve a dibujar la página (solo arranque / errores de carta)
+ * @param alIngresar(cliente) se llama cuando el cliente inicia sesión o crea su cuenta
+ */
+export function bindCuenta(render, alIngresar) {
+  _render = render;
+  _alIngresar = alIngresar;
+  document.getElementById("btn-cuenta")?.addEventListener("click", () =>
+    abrir(cuenta.cliente ? "pedidos" : "ingresar")
+  );
+  bindPanelCuenta();
 }
