@@ -60,9 +60,30 @@ export const cuenta = {
   aviso: "",
   pedidos: [],
   tokenRecuperar: "",
+  /** Último correo escrito en ingresar/recuperar (se pierde si se redibuja el modal). */
+  emailBorrador: "",
   /** Datos escritos en el registro, para no perderlos al ver la política de privacidad. */
   borrador: {},
 };
+
+/** Marca el formulario en carga sin redibujar toda la página (evita el parpadeo del modal). */
+function setCargandoFormulario(activo) {
+  cuenta.cargando = activo;
+  const form = document.getElementById("form-cuenta");
+  if (!form) return;
+  const btn = form.querySelector('button[type="submit"]');
+  form.querySelectorAll("input, button").forEach((el) => {
+    el.disabled = activo;
+  });
+  if (!btn) return;
+  if (activo) {
+    if (!btn.dataset.labelOriginal) btn.dataset.labelOriginal = btn.textContent;
+    btn.textContent = "Un momento…";
+  } else if (btn.dataset.labelOriginal) {
+    btn.textContent = btn.dataset.labelOriginal;
+    delete btn.dataset.labelOriginal;
+  }
+}
 
 const ESTADOS = {
   por_aceptar: ["Por confirmar", "is-espera"],
@@ -144,8 +165,17 @@ function cerrar(render) {
 }
 
 async function cargarPedidos(render) {
+  const primeraCarga = !cuenta.pedidos.length;
   cuenta.cargando = true;
-  render();
+  if (primeraCarga) {
+    render();
+  } else {
+    const btn = document.getElementById("btn-cuenta-actualizar");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Actualizando…";
+    }
+  }
   try {
     cuenta.pedidos = await clienteFetch("/api/clientes/pedidos/");
     cuenta.error = "";
@@ -197,7 +227,7 @@ function panelIngresar() {
   return {
     titulo: "Ingresar",
     cuerpo: `<form id="form-cuenta" data-accion="ingresar" novalidate>
-      ${campo("c-email", "Correo", { tipo: "email", auto: "email", extra: "required" })}
+      ${campo("c-email", "Correo", { tipo: "email", valor: cuenta.emailBorrador, auto: "email", extra: "required" })}
       ${campo("c-password", "Contraseña", { tipo: "password", auto: "current-password", extra: "required" })}
       ${avisos()}
       ${boton("Ingresar")}
@@ -240,7 +270,7 @@ function panelRecuperar() {
     titulo: "Recuperar contraseña",
     cuerpo: `<form id="form-cuenta" data-accion="recuperar" novalidate>
       <p class="pedir-modal-note">Escribe el correo de tu cuenta y te enviaremos un enlace para crear una contraseña nueva. El enlace dura 60 minutos.</p>
-      ${campo("c-email", "Correo", { tipo: "email", auto: "email", extra: "required" })}
+      ${campo("c-email", "Correo", { tipo: "email", valor: cuenta.emailBorrador, auto: "email", extra: "required" })}
       ${avisos()}
       ${boton("Enviar enlace")}
       <p class="cuenta-links"><button type="button" class="cuenta-link" data-cuenta-ir="ingresar">Volver a ingresar</button></p>
@@ -461,8 +491,6 @@ export function bindCuenta(render, alIngresar) {
       return;
     }
 
-    // Leer el formulario ANTES de render(): al poner cargando=true se redibuja
-    // el modal y los inputs quedan vacíos (rompe ingresar y recuperar).
     const password = document.getElementById("c-password")?.value || "";
     const email = valor("c-email");
     const datosPerfil = {
@@ -472,14 +500,16 @@ export function bindCuenta(render, alIngresar) {
       direccion: valor("c-direccion"),
       rut: valor("c-rut"),
     };
-    cuenta.cargando = true;
-    render();
+    if (email) cuenta.emailBorrador = email;
+    // Solo deshabilita el form: un render() aquí re-montaba todo el modal y parpadeaba.
+    setCargandoFormulario(true);
     try {
       if (accion === "ingresar") {
         cuenta.cliente = await clienteFetch("/api/clientes/ingresar/", {
           method: "POST",
           body: { email, password },
         });
+        cuenta.emailBorrador = "";
         cuenta.panel = null;
         alIngresar?.(cuenta.cliente);
       } else if (accion === "registro") {
@@ -492,6 +522,7 @@ export function bindCuenta(render, alIngresar) {
           },
         });
         cuenta.borrador = {};
+        cuenta.emailBorrador = "";
         cuenta.panel = null;
         alIngresar?.(cuenta.cliente);
       } else if (accion === "recuperar") {
