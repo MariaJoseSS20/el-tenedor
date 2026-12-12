@@ -240,8 +240,10 @@ function abrir(panel) {
   cuenta.panel = panel;
   cuenta.error = "";
   cuenta.aviso = "";
-  // Si vamos a pedidos, el primer paint ya muestra “Cargando…” (un solo montaje).
-  if (panel === "pedidos") cuenta.cargando = true;
+  // Mostrar al tiro el estado actual (cache). No forzar “Cargando…” si ya hay datos:
+  // eso + reemplazar el body hacía el parpadeo show/hide/show.
+  if (panel === "pedidos") cuenta.cargando = cuenta.pedidos.length === 0;
+  else cuenta.cargando = false;
   pintarPanelCuenta();
   if (panel === "pedidos") cargarPedidos();
   setTimeout(() => document.querySelector("#cuenta-overlay input:not([type=checkbox])")?.focus(), 0);
@@ -251,8 +253,52 @@ function cerrar() {
   cerrarPanelEnDom();
 }
 
+function htmlListaPedidos() {
+  if (cuenta.cargando && !cuenta.pedidos.length) {
+    return `<p class="pedir-modal-note">Cargando tus pedidos…</p>`;
+  }
+  if (cuenta.error && !cuenta.pedidos.length) {
+    return `<p class="cuenta-error" role="alert">${escapeHtml(cuenta.error)}</p>`;
+  }
+  if (!cuenta.pedidos.length) {
+    return `<p class="pedir-modal-note">Todavía no tienes pedidos con esta cuenta.</p>`;
+  }
+  return cuenta.pedidos
+    .map((p) => {
+      const [etiqueta, tono] = ESTADOS[p.estado] || [p.titulo, ""];
+      const fecha = new Date(p.creado_en).toLocaleString("es-CL", { dateStyle: "medium", timeStyle: "short" });
+      const productos = p.detalles
+        .map((d) => `${d.cantidad} × ${escapeHtml(d.producto)}`)
+        .join("<br>");
+      return `<article class="cuenta-pedido">
+          <header>
+            <div><strong>Pedido #${p.id}</strong><small>${escapeHtml(fecha)} · ${p.tipo_entrega === "delivery" ? "Delivery" : "Retiro"}</small></div>
+            <span class="cuenta-estado ${tono}">${escapeHtml(etiqueta)}</span>
+          </header>
+          <p class="cuenta-pedido-msg">${escapeHtml(p.mensaje)}</p>
+          <p class="cuenta-pedido-items">${productos}</p>
+          <p class="cuenta-pedido-total">Total <strong>${money(p.total)}</strong></p>
+        </article>`;
+    })
+    .join("");
+}
+
+/** Tras fetch: solo toca la lista y el botón, no el modal completo (evita reiniciar animaciones). */
+function pintarListaPedidosEnDom() {
+  const lista = document.querySelector("#cuenta-overlay .cuenta-pedidos");
+  const btn = document.getElementById("btn-cuenta-actualizar");
+  if (!lista) {
+    refrescarContenidoPanel();
+    return;
+  }
+  lista.innerHTML = htmlListaPedidos();
+  if (btn) {
+    btn.disabled = false;
+    btn.textContent = "Actualizar estados";
+  }
+}
+
 async function cargarPedidos() {
-  cuenta.cargando = true;
   const btn = document.getElementById("btn-cuenta-actualizar");
   if (btn) {
     btn.disabled = true;
@@ -269,7 +315,7 @@ async function cargarPedidos() {
     cuenta.error = e.message;
   }
   cuenta.cargando = false;
-  if (cuenta.panel === "pedidos") refrescarContenidoPanel();
+  if (cuenta.panel === "pedidos") pintarListaPedidosEnDom();
 }
 
 // ---------------------------------------------------------------------------
@@ -376,31 +422,7 @@ function panelRestablecer() {
 }
 
 function panelPedidos() {
-  let lista;
-  if (cuenta.cargando && !cuenta.pedidos.length) {
-    lista = `<p class="pedir-modal-note">Cargando tus pedidos…</p>`;
-  } else if (!cuenta.pedidos.length) {
-    lista = `<p class="pedir-modal-note">Todavía no tienes pedidos con esta cuenta.</p>`;
-  } else {
-    lista = cuenta.pedidos
-      .map((p) => {
-        const [etiqueta, tono] = ESTADOS[p.estado] || [p.titulo, ""];
-        const fecha = new Date(p.creado_en).toLocaleString("es-CL", { dateStyle: "medium", timeStyle: "short" });
-        const productos = p.detalles
-          .map((d) => `${d.cantidad} × ${escapeHtml(d.producto)}`)
-          .join("<br>");
-        return `<article class="cuenta-pedido">
-          <header>
-            <div><strong>Pedido #${p.id}</strong><small>${escapeHtml(fecha)} · ${p.tipo_entrega === "delivery" ? "Delivery" : "Retiro"}</small></div>
-            <span class="cuenta-estado ${tono}">${escapeHtml(etiqueta)}</span>
-          </header>
-          <p class="cuenta-pedido-msg">${escapeHtml(p.mensaje)}</p>
-          <p class="cuenta-pedido-items">${productos}</p>
-          <p class="cuenta-pedido-total">Total <strong>${money(p.total)}</strong></p>
-        </article>`;
-      })
-      .join("");
-  }
+  const lista = htmlListaPedidos();
   return {
     titulo: "Mis pedidos",
     cuerpo: `${navCuenta("pedidos")}
@@ -681,8 +703,11 @@ function bindPanelCuenta() {
 export function bindCuenta(render, alIngresar) {
   _render = render;
   _alIngresar = alIngresar;
-  document.getElementById("btn-cuenta")?.addEventListener("click", () =>
-    abrir(cuenta.cliente ? "pedidos" : "ingresar")
-  );
+  const btn = document.getElementById("btn-cuenta");
+  // Evita listeners duplicados si bind() corre sin remount del botón.
+  if (btn && btn.dataset.cuentaBound !== "1") {
+    btn.dataset.cuentaBound = "1";
+    btn.addEventListener("click", () => abrir(cuenta.cliente ? "pedidos" : "ingresar"));
+  }
   bindPanelCuenta();
 }
