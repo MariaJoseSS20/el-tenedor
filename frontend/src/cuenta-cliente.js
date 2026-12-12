@@ -461,14 +461,24 @@ export function bindCuenta(render, alIngresar) {
       return;
     }
 
+    // Leer el formulario ANTES de render(): al poner cargando=true se redibuja
+    // el modal y los inputs quedan vacíos (rompe ingresar y recuperar).
     const password = document.getElementById("c-password")?.value || "";
+    const email = valor("c-email");
+    const datosPerfil = {
+      nombre: valor("c-nombre"),
+      apellidos: valor("c-apellidos"),
+      telefono: valor("c-telefono"),
+      direccion: valor("c-direccion"),
+      rut: valor("c-rut"),
+    };
     cuenta.cargando = true;
     render();
     try {
       if (accion === "ingresar") {
         cuenta.cliente = await clienteFetch("/api/clientes/ingresar/", {
           method: "POST",
-          body: { email: valor("c-email"), password },
+          body: { email, password },
         });
         cuenta.panel = null;
         alIngresar?.(cuenta.cliente);
@@ -485,7 +495,7 @@ export function bindCuenta(render, alIngresar) {
         cuenta.panel = null;
         alIngresar?.(cuenta.cliente);
       } else if (accion === "recuperar") {
-        const r = await clienteFetch("/api/clientes/recuperar/", { method: "POST", body: { email: valor("c-email") } });
+        const r = await clienteFetch("/api/clientes/recuperar/", { method: "POST", body: { email } });
         cuenta.aviso = r?.detail || "Revisa tu correo.";
       } else if (accion === "restablecer") {
         cuenta.cliente = await clienteFetch("/api/clientes/restablecer/", {
@@ -498,10 +508,7 @@ export function bindCuenta(render, alIngresar) {
       } else if (accion === "datos") {
         cuenta.cliente = await clienteFetch("/api/clientes/yo/", {
           method: "PATCH",
-          body: {
-            nombre: valor("c-nombre"), apellidos: valor("c-apellidos"), telefono: valor("c-telefono"),
-            direccion: valor("c-direccion"), rut: valor("c-rut"),
-          },
+          body: datosPerfil,
         });
         cuenta.aviso = "Datos guardados.";
       } else if (accion === "borrar") {
