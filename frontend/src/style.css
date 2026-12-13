@@ -3698,6 +3698,10 @@ p.promo-descripcion,
   color: rgba(26, 26, 75, 0.6) !important;
 }
 
+.cuenta-ayuda.is-oculto {
+  display: none !important;
+}
+
 .cuenta-motivos {
   display: grid;
   gap: 6px;
@@ -3711,8 +3715,30 @@ p.promo-descripcion,
   background: rgba(26, 26, 75, 0.04);
 }
 
+.cuenta-check.has-error {
+  outline: 2px solid rgba(227, 27, 35, 0.45);
+  outline-offset: 2px;
+  border-radius: 12px;
+}
+
+.cuenta-check .cuenta-campo-error,
+.pedir-field .cuenta-campo-error {
+  display: block;
+  flex: 1 1 100%;
+  margin-top: 4px;
+  margin-left: 1.6rem;
+  color: #b0151b;
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.pedir-field .cuenta-campo-error {
+  margin-left: 0;
+}
+
 .cuenta-check {
   display: flex;
+  flex-wrap: wrap;
   gap: 10px;
   align-items: flex-start;
   margin: 4px 0 14px;

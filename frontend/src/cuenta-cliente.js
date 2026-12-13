@@ -85,9 +85,120 @@ function setCargandoFormulario(activo) {
   }
 }
 
+const CAMPOS_CUENTA = {
+  email: "c-email",
+  password: "c-password",
+  password2: "c-password2",
+  nombre: "c-nombre",
+  apellidos: "c-apellidos",
+  telefono: "c-telefono",
+  direccion: "c-direccion",
+  rut: "c-rut",
+  codigo: "c-codigo",
+  motivo_detalle: "c-motivo-detalle",
+};
+
 function limpiarAvisosFormulario() {
   document.querySelector("#form-cuenta .cuenta-error")?.remove();
   document.querySelector("#form-cuenta .cuenta-aviso")?.remove();
+}
+
+function limpiarErroresCampos() {
+  document.querySelectorAll("#form-cuenta .pedir-field.has-error").forEach((el) => {
+    el.classList.remove("has-error");
+    el.querySelector("small.cuenta-campo-error")?.remove();
+    el.querySelectorAll("small.cuenta-ayuda").forEach((a) => {
+      a.classList.remove("is-oculto");
+    });
+  });
+  const check = document.querySelector("#form-cuenta .cuenta-check.has-error");
+  if (check) {
+    check.classList.remove("has-error");
+    check.querySelector("small.cuenta-campo-error")?.remove();
+  }
+}
+
+function pintarErrorEnCampo(inputId, mensaje) {
+  const input = document.getElementById(inputId);
+  const wrap = input?.closest(".pedir-field");
+  if (!wrap || !mensaje) return;
+  wrap.classList.add("has-error");
+  // Con error, ocultar la ayuda (display:block de .pedir-field small anula [hidden]).
+  wrap.querySelectorAll("small.cuenta-ayuda").forEach((a) => {
+    a.classList.add("is-oculto");
+  });
+  let s = wrap.querySelector("small.cuenta-campo-error");
+  if (!s) {
+    s = document.createElement("small");
+    s.className = "cuenta-campo-error";
+    s.setAttribute("role", "alert");
+    input.after(s);
+  }
+  s.textContent = mensaje;
+}
+
+function pintarErroresCampos(errores) {
+  if (!errores || typeof errores !== "object") return false;
+  let hay = false;
+  for (const [clave, mensaje] of Object.entries(errores)) {
+    if (!mensaje) continue;
+    if (clave === "acepta_privacidad") {
+      const check = document.querySelector("#form-cuenta .cuenta-check");
+      if (!check) continue;
+      check.classList.add("has-error");
+      let s = check.querySelector("small.cuenta-campo-error");
+      if (!s) {
+        s = document.createElement("small");
+        s.className = "cuenta-campo-error";
+        s.setAttribute("role", "alert");
+        check.append(s);
+      }
+      s.textContent = mensaje;
+      hay = true;
+      continue;
+    }
+    const id = CAMPOS_CUENTA[clave];
+    if (!id) continue;
+    pintarErrorEnCampo(id, mensaje);
+    hay = true;
+  }
+  if (hay) {
+    document.querySelector("#form-cuenta .pedir-field.has-error input, #form-cuenta .cuenta-check.has-error input")?.focus();
+  }
+  return hay;
+}
+
+function camposDeErrorApi(data) {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return {};
+  const out = {};
+  for (const [k, v] of Object.entries(data)) {
+    if (k === "detail" || k === "pendiente" || k === "sesion") continue;
+    if (!(k in CAMPOS_CUENTA) && k !== "acepta_privacidad") continue;
+    if (Array.isArray(v)) {
+      const texto = v.filter((x) => typeof x === "string").join(" ");
+      if (texto) out[k] = texto;
+    } else if (typeof v === "string") {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+function validarRegistroLocal(password) {
+  const errores = {};
+  if (!valor("c-email")) errores.email = "Escribe tu correo.";
+  if (!password) errores.password = "Elige una contraseña (mínimo 8 caracteres, no solo números).";
+  else if (password.length < 8) errores.password = "Mínimo 8 caracteres. No puede ser solo números.";
+  if (!valor("c-nombre")) errores.nombre = "Escribe tu nombre.";
+  if (!valor("c-apellidos")) errores.apellidos = "Escribe tus apellidos.";
+  if (!valor("c-telefono")) errores.telefono = "Escribe tu teléfono.";
+  else if (valor("c-telefono").replace(/\D/g, "").length < 8) {
+    errores.telefono = "Ingresa un teléfono válido (ej: +56 9 1234 5678).";
+  }
+  if (!document.getElementById("c-acepta")?.checked) {
+    errores.acepta_privacidad = "Debes aceptar la política de privacidad.";
+  }
+  return errores;
 }
 
 function pintarAvisoFormulario(tipo, texto) {
@@ -155,6 +266,7 @@ async function clienteFetch(path, { method = "GET", body } = {}) {
     if (res.status === 401) guardarSesion("");
     const err = new Error(mensajeDeError(res, data));
     err.status = res.status;
+    err.campos = camposDeErrorApi(data);
     throw err;
   }
   return conSesion(data);
@@ -693,23 +805,24 @@ function bindPanelCuenta() {
     cuenta.error = "";
     cuenta.aviso = "";
     limpiarAvisosFormulario();
-
-    if (accion === "registro") {
-      guardarBorrador();
-      if (!cuenta.borrador.acepta) {
-        cuenta.error = "Para crear tu cuenta debes aceptar la política de privacidad.";
-        pintarAvisoFormulario("error", cuenta.error);
-        return;
-      }
-    }
-    if (accion === "restablecer" && valor("c-password") !== valor("c-password2")) {
-      cuenta.error = "Las contraseñas no coinciden.";
-      pintarAvisoFormulario("error", cuenta.error);
-      return;
-    }
+    limpiarErroresCampos();
 
     const password = document.getElementById("c-password")?.value || "";
     const email = valor("c-email");
+
+    if (accion === "registro") {
+      guardarBorrador();
+      const locales = validarRegistroLocal(password);
+      if (Object.keys(locales).length) {
+        pintarErroresCampos(locales);
+        return;
+      }
+    }
+    if (accion === "restablecer" && password !== (document.getElementById("c-password2")?.value || "")) {
+      pintarErroresCampos({ password2: "Las contraseñas no coinciden." });
+      return;
+    }
+
     const datosPerfil = {
       nombre: valor("c-nombre"),
       apellidos: valor("c-apellidos"),
@@ -817,9 +930,12 @@ function bindPanelCuenta() {
         cuenta.cliente = null;
         actualizarBotonCuenta();
       }
-      cuenta.error = err.message;
       setCargandoFormulario(false);
-      pintarAvisoFormulario("error", cuenta.error);
+      const porCampo = err.campos && pintarErroresCampos(err.campos);
+      if (!porCampo) {
+        cuenta.error = err.message;
+        pintarAvisoFormulario("error", cuenta.error);
+      }
       return;
     }
     cuenta.cargando = false;
