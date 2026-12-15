@@ -165,6 +165,9 @@ else:
     }
     # Por si el panel de Render aún usa STATICFILES_STORAGE (Django < 4.2 style).
     STATICFILES_STORAGE = "whitenoise.storage.CompressedStaticFilesStorage"
+    # Si el slug no trae staticfiles/ (Build Command distinto), WhiteNoise
+    # igual encuentra el CSS del admin vía los finders de Django.
+    WHITENOISE_USE_FINDERS = True
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
