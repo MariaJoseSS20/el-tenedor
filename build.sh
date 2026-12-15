@@ -2,6 +2,9 @@
 # Script de arranque en Render (free tier).
 set -o errexit
 
+# CSS/JS del admin y demás estáticos (WhiteNoise los sirve desde STATIC_ROOT).
+python manage.py collectstatic --no-input
+
 python manage.py migrate --no-input
 # Solo carga el catálogo inicial en una base vacía; nunca pisa cambios de la dueña.
 python manage.py seed_menu --if-empty

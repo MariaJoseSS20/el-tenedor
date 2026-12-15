@@ -4,6 +4,7 @@ services:
     name: el-tenedor-api
     runtime: python
     plan: free
+    # collectstatic también corre en build.sh al arrancar (por si el Build Command del panel difiere).
     buildCommand: pip install -r requirements.txt && python manage.py collectstatic --no-input
     startCommand: bash build.sh
     envVars:

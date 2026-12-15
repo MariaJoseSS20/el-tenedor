@@ -154,6 +154,7 @@ if DEBUG:
         },
     }
 else:
+    # WhiteNoise sirve lo generado por collectstatic (admin CSS incluido).
     STORAGES = {
         "default": {
             "BACKEND": "django.core.files.storage.FileSystemStorage",
@@ -162,6 +163,8 @@ else:
             "BACKEND": "whitenoise.storage.CompressedStaticFilesStorage",
         },
     }
+    # Por si el panel de Render aún usa STATICFILES_STORAGE (Django < 4.2 style).
+    STATICFILES_STORAGE = "whitenoise.storage.CompressedStaticFilesStorage"
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
