@@ -63,7 +63,7 @@ export function renderTurnoActualCaja(p, cierre) {
         <form id="form-cerrar-turno" class="row-actions" style="align-items:end;flex-wrap:wrap">
           <div class="field" style="margin:0;min-width:180px">
             <label for="turno-contado">Efectivo contado</label>
-            <input id="turno-contado" type="number" min="0" step="1" placeholder="Ej. ${Math.round(Number(r.efectivo_esperado) || 0)}" required />
+            <input id="turno-contado" type="number" min="0" step="1" placeholder="Ej. ${Math.round(Number(r.efectivo_esperado) || 0)} (sin puntos)" required />
           </div>
           <div class="field" style="margin:0;flex:1;min-width:200px">
             <label for="turno-cierre-obs">Observación (opcional)</label>
@@ -90,7 +90,7 @@ export function renderTurnoActualCaja(p, cierre) {
       <form id="form-abrir-turno" class="row-actions" style="align-items:end;flex-wrap:wrap">
         <div class="field" style="margin:0;min-width:180px">
           <label for="turno-fondo">Fondo inicial (sencillo)</label>
-          <input id="turno-fondo" type="number" min="0" step="1" placeholder="Ej. 20000" required />
+            <input id="turno-fondo" type="number" min="0" step="1" placeholder="Ej. 20000 (sin puntos)" required />
         </div>
         <div class="field" style="margin:0;flex:1;min-width:200px">
           <label for="turno-apertura-obs">Observación (opcional)</label>

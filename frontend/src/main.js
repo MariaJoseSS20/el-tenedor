@@ -12,6 +12,7 @@ import {
 } from "./api.js";
 import { countPendingSales, savePendingSale } from "./db.js";
 import { escapeHtml } from "./dom.js";
+import { confirmarAccion } from "./shared/confirm.js";
 import { syncPendingSales, watchConnectivity } from "./sync.js";
 import { promocionVigente, promocionesVencidas } from "./promociones.js";
 import { claveIngredienteTabla, esTabla, labelRoll, rollsDeTabla } from "./tablas.js";
@@ -169,6 +170,38 @@ function productosParaCarta() {
       : base.findIndex((p, i) => i > idxTablas && p.categoria !== "tablas");
   const at = insertAt === -1 ? base.length : insertAt;
   return [...base.slice(0, at), card, ...base.slice(at)];
+}
+
+/** Actualiza totales del carrito al tipear el descuento (sin re-render completo). */
+function refrescarTotalesDescuento() {
+  const d = cartDescuento();
+  const subtotalConDelivery =
+    cartSubtotal() + (state.tipo_entrega === "delivery" ? Number(state.cobro_delivery) || 0 : 0);
+  const lineSub = document.getElementById("cart-descuento-line");
+  const lineDesc = document.getElementById("cart-descuento-monto-line");
+  const err = document.getElementById("cart-descuento-error");
+  const totalEl = document.getElementById("cart-total-val");
+  const subVal = document.getElementById("cart-subtotal-val");
+  const descVal = document.getElementById("cart-descuento-val");
+  if (lineSub) lineSub.style.display = d > 0 ? "" : "none";
+  if (lineDesc) lineDesc.style.display = d > 0 ? "" : "none";
+  if (subVal) subVal.textContent = money(subtotalConDelivery);
+  if (descVal) descVal.textContent = `− ${money(d)}`;
+  if (err) {
+    const invalido = d > 0 && d >= cartSubtotal();
+    err.style.display = invalido ? "" : "none";
+    if (invalido) {
+      err.textContent = `El descuento debe ser menor que el total de los productos (${money(cartSubtotal())}).`;
+    }
+  }
+  if (totalEl) totalEl.textContent = money(cartTotal());
+  const vueltoEl = document.getElementById("vuelto-display");
+  if (vueltoEl && (state.metodo_pago === "Efectivo" || state.metodo_pago === "efectivo")) {
+    const pagaCon = Number(state.paga_con) || 0;
+    const total = cartTotal();
+    vueltoEl.textContent = money(Math.max(0, pagaCon - total));
+    vueltoEl.style.color = pagaCon < total ? "#d9534f" : "#2e7d32";
+  }
 }
 
 /** Valor de los productos del carrito, sin delivery ni descuento. */
@@ -675,25 +708,16 @@ function renderCartCheckoutFields() {
           min="0"
           step="1"
           inputmode="numeric"
-          placeholder="0"
+          placeholder="Ej. 1000 (sin puntos)"
           value="${cartDescuento() || ""}"
         />
       </div>`
           : ""
       }
-      ${
-        cartDescuento() > 0
-          ? `
-        <div class="cart-total" style="font-weight:600"><span>Subtotal</span><span>${money(cartSubtotal() + (state.tipo_entrega === "delivery" ? Number(state.cobro_delivery) || 0 : 0))}</span></div>
-        <div class="cart-total" style="font-weight:600"><span>Descuento</span><span>− ${money(cartDescuento())}</span></div>`
-          : ""
-      }
-      ${
-        cartDescuento() > 0 && cartDescuento() >= cartSubtotal()
-          ? `<p class="cart-error" role="alert">El descuento debe ser menor que el total de los productos (${money(cartSubtotal())}).</p>`
-          : ""
-      }
-      <div class="cart-total"><span>Total</span><span class="price-tag">${money(cartTotal())}</span></div>${
+      <div id="cart-descuento-line" class="cart-total" style="font-weight:600;${cartDescuento() > 0 ? "" : "display:none"}"><span>Subtotal</span><span id="cart-subtotal-val">${money(cartSubtotal() + (state.tipo_entrega === "delivery" ? Number(state.cobro_delivery) || 0 : 0))}</span></div>
+      <div id="cart-descuento-monto-line" class="cart-total" style="font-weight:600;${cartDescuento() > 0 ? "" : "display:none"}"><span>Descuento</span><span id="cart-descuento-val">− ${money(cartDescuento())}</span></div>
+      <p id="cart-descuento-error" class="cart-error" role="alert" style="${cartDescuento() > 0 && cartDescuento() >= cartSubtotal() ? "" : "display:none"}">El descuento debe ser menor que el total de los productos (${money(cartSubtotal())}).</p>
+      <div class="cart-total"><span>Total</span><span class="price-tag" id="cart-total-val">${money(cartTotal())}</span></div>${
         !state.cart.length
           ? `<p class="cart-error" role="alert">Agrega al menos un producto para enviar el pedido.</p>`
           : ""
@@ -3719,10 +3743,10 @@ function bindShell() {
     });
   });
 
- document.getElementById("descuento")?.addEventListener("change", (e) => {
+ document.getElementById("descuento")?.addEventListener("input", (e) => {
   const valor = Math.round(Number(e.target.value) || 0);
   state.descuento = valor > 0 ? valor : 0;
-  render();
+  refrescarTotalesDescuento();
 });
  document.getElementById("metodo_pago")?.addEventListener("change", (e) => {
   state.metodo_pago = e.target.value;
@@ -4537,7 +4561,15 @@ document.getElementById("metodo_pago")?.addEventListener("change", (e) => {
       toast("Ingresa el efectivo contado (0 o más)", true);
       return;
     }
-    if (!confirm(`¿Cerrar el turno ${t.numero} con ${money(contado)} contados?`)) return;
+    const ok = await confirmarAccion(
+      `¿Cerrar el turno ${t.numero} con ${money(contado)} contados?`,
+      {
+        title: "Cerrar turno",
+        confirmLabel: `Cerrar turno ${t.numero}`,
+        cancelLabel: "Cancelar",
+      }
+    );
+    if (!ok) return;
     try {
       const cerrado = await api.cerrarTurno(t.id, contado, obs);
       state.turnoActual = null;
@@ -4816,8 +4848,7 @@ async function cobrar() {
 
   
 
-  // El campo de descuento se guarda al salir de la casilla; se relee por si
-  // la cajera presionó Cobrar sin salir de ella.
+  // Relee el descuento por si el valor del input no quedó en state.
   const inputDescuento = document.getElementById("descuento");
   if (inputDescuento) {
     const valor = Math.round(Number(inputDescuento.value) || 0);
