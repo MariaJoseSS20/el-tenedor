@@ -1517,7 +1517,14 @@ function bind() {
     state.paying = false;
     state.fieldErrors = {};
     window.history.replaceState({}, "", window.location.pathname);
-    render();
+    // Tras Webpay (ok/anulado/error) nunca se cargó la carta: loading sigue true.
+    if (!state.productos.length) {
+      loadCarta();
+    } else {
+      state.loading = false;
+      state.error = null;
+      render();
+    }
   });
 
   document.getElementById("btn-reintentar")?.addEventListener("click", () => loadCarta());
