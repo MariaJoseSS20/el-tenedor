@@ -141,7 +141,8 @@ TIME_ZONE = "America/Punta_Arenas"
 USE_I18N = True
 USE_TZ = True
 
-STATIC_URL = "static/"
+# Leading slash so /admin/ does not resolve CSS as /admin/static/...
+STATIC_URL = "/static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
 if DEBUG:
     STORAGES = {
