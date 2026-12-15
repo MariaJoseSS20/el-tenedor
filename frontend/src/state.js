@@ -24,6 +24,8 @@ export const state = {
   online: navigator.onLine,
   pending: 0,
   view: "pos",
+  /** Subvista de Inventario: existencias | porciones | mermas | sin-stock */
+  inventarioTab: "existencias",
   /** Pantalla de acceso: "login" | "register" */
   authScreen: "login",
   productos: [],

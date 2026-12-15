@@ -468,7 +468,7 @@ class PerfilClienteView(_VistaCliente):
         password = str(request.data.get("password") or "")
         if not cliente.check_password(password):
             return Response(
-                {"detail": "Escribe tu contraseña para confirmar."},
+                {"password": ["Escribe tu contraseña para confirmar."]},
                 status=status.HTTP_400_BAD_REQUEST,
             )
         try:
@@ -477,7 +477,13 @@ class PerfilClienteView(_VistaCliente):
                 str(request.data.get("motivo_detalle") or ""),
             )
         except ValueError as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+            msg = str(exc)
+            clave = (
+                "motivo_detalle"
+                if "cuéntanos" in msg.casefold()
+                else "motivo"
+            )
+            return Response({clave: [msg]}, status=status.HTTP_400_BAD_REQUEST)
         codigo = _guardar_verificacion_borrado(
             cliente, motivo=motivo, motivo_detalle=detalle
         )

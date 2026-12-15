@@ -818,12 +818,6 @@ function renderResultado() {
 
 function renderProductRow(p) {
   const tone = CAT_TONE[p.categoria] || "tone-mist";
-  const needsConfig =
-    esShawarma(p) ||
-    esTabla(p) ||
-    esGohan(p) ||
-    p._virtualRoll ||
-    p.categoria === "ceviches";
   const titulo = esGohan(p) ? "Arma tu Gohan" : p.nombre;
   const precioTxt = p._virtualRoll ? `Desde ${money(p.precio)}` : money(p.precio);
   return `
@@ -837,7 +831,7 @@ function renderProductRow(p) {
         <div class="pedir-item-price">${precioTxt}</div>
       </div>
       <button type="button" class="pedir-item-add ${p.categoria === "promociones" ? "pedir-item-promocion" : ""}" data-add="${p.id}" aria-label="${p.categoria === "promociones" ? "Aplicar" : "Agregar"} ${escapeHtml(titulo)}">
-        <span aria-hidden="true">${p.categoria === "promociones" ? "Aplicar" : needsConfig ? "⋯" : "+"}</span>
+        <span aria-hidden="true">${p.categoria === "promociones" ? "Aplicar" : "+"}</span>
       </button>
     </article>
   `;

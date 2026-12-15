@@ -204,30 +204,32 @@ export function renderHorario() {
             f.mensaje_cerrado
           )}</textarea>
         </label>
-        <label class="field">
-          <span>Tiempo estimado — Delivery</span>
-          <input
-            type="text"
-            name="tiempo_estimado_delivery"
-            maxlength="200"
-            placeholder="Ej. Tiempo aproximado de entrega: 30 a 40 min"
-            value="${escapeHtml(f.tiempo_estimado_delivery ?? "")}"
-            required
-            ${dis}
-          />
-        </label>
-        <label class="field">
-          <span>Tiempo estimado — Retiro en tienda</span>
-          <input
-            type="text"
-            name="tiempo_estimado_retiro"
-            maxlength="200"
-            placeholder="Ej. Tiempo aproximado de retiro: 15 a 25 min"
-            value="${escapeHtml(f.tiempo_estimado_retiro ?? "")}"
-            required
-            ${dis}
-          />
-        </label>
+        <div class="horario-estimados">
+          <label class="field">
+            <span>Tiempo estimado — Delivery</span>
+            <input
+              type="text"
+              name="tiempo_estimado_delivery"
+              maxlength="200"
+              placeholder="Ej. Tiempo aproximado de entrega: 30 a 40 min"
+              value="${escapeHtml(f.tiempo_estimado_delivery ?? "")}"
+              required
+              ${dis}
+            />
+          </label>
+          <label class="field">
+            <span>Tiempo estimado — Retiro en tienda</span>
+            <input
+              type="text"
+              name="tiempo_estimado_retiro"
+              maxlength="200"
+              placeholder="Ej. Tiempo aproximado de retiro: 15 a 25 min"
+              value="${escapeHtml(f.tiempo_estimado_retiro ?? "")}"
+              required
+              ${dis}
+            />
+          </label>
+        </div>
         <div class="row-actions">
           <button class="btn btn-primary" type="submit" id="btn-guardar-horario" ${
             state.horarioSaving || !puedeEditar ? "disabled" : ""

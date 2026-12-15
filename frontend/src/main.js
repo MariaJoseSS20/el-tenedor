@@ -1879,7 +1879,30 @@ function datosInventario(id = "") {
   };
 }
 
-function renderInventario() {
+const INVENTARIO_TABS = [
+  { id: "existencias", label: "Existencias" },
+  { id: "porciones", label: "Porciones Arma tu Roll / Gohan" },
+  { id: "mermas", label: "Historial de mermas" },
+  { id: "sin-stock", label: "Ventas sin stock" },
+];
+
+function inventarioTabActiva() {
+  const ids = INVENTARIO_TABS.map((t) => t.id);
+  return ids.includes(state.inventarioTab) ? state.inventarioTab : "existencias";
+}
+
+function renderInventarioTabs() {
+  const activa = inventarioTabActiva();
+  return `
+    <nav class="inv-tabs" aria-label="Secciones de inventario">
+      ${INVENTARIO_TABS.map((tab) => `
+        <button type="button" data-inv-tab="${tab.id}" class="${activa === tab.id ? "active" : ""}"
+          aria-current="${activa === tab.id ? "page" : "false"}">${escapeHtml(tab.label)}</button>
+      `).join("")}
+    </nav>`;
+}
+
+function renderInventarioExistencias() {
   const campos = camposInventario();
   return `
     <section class="panel inventario-panel">
@@ -1921,10 +1944,17 @@ function renderInventario() {
       </table>
       <p id="inv-vacio" ${state.inventario.length ? "hidden" : ""}>No hay insumos para mostrar.</p>
     </section>
-    ${renderProductosSinDescuento()}
-    ${renderPorciones()}
-    ${renderHistorialMermas()}
-    ${renderHistorialSinStock()}`;
+    ${renderProductosSinDescuento()}`;
+}
+
+function renderInventario() {
+  const tab = inventarioTabActiva();
+  let cuerpo = "";
+  if (tab === "existencias") cuerpo = renderInventarioExistencias();
+  else if (tab === "porciones") cuerpo = renderPorciones();
+  else if (tab === "mermas") cuerpo = renderHistorialMermas();
+  else if (tab === "sin-stock") cuerpo = renderHistorialSinStock();
+  return `${renderInventarioTabs()}${cuerpo}`;
 }
 
 /** Ventas y pedidos que no se pudieron descontar bien: las «ventas fantasma». */
@@ -1976,7 +2006,6 @@ function resumenPorcion(ingredientes) {
 
 function renderPorciones() {
   const todas = state.porciones.flatMap((g) => g.componentes);
-  if (!todas.length) return "";
   const pendientes = todas.filter((c) => !c.ingredientes.length).length;
   const editable = puedeAjustarInventario();
   const grupos = state.porciones.map((grupo) => {
@@ -1999,8 +2028,10 @@ function renderPorciones() {
       <h2>Porciones Arma tu Roll / Gohan</h2>
       <p class="sub">Estos productos no llevan receta: indica cuántos gramos usa cada opción y, al vender, se descuenta solo lo que eligió el cliente
         (por ejemplo: base + envoltura + relleno + queso o vegetal). Los toppings de salsa descuentan 1 unidad de su salsa.</p>
-      ${pendientes ? `<p class="aviso-stock">${pendientes} de ${todas.length} opciones aún no descuentan inventario porque no tienen porción.</p>` : ""}
-      ${grupos}
+      ${!todas.length
+        ? `<p class="muted">Aún no hay opciones de Arma tu Roll / Gohan para configurar.</p>`
+        : `${pendientes ? `<p class="aviso-stock">${pendientes} de ${todas.length} opciones aún no descuentan inventario porque no tienen porción.</p>` : ""}
+      ${grupos}`}
     </section>`;
 }
 
@@ -2588,7 +2619,7 @@ async function abrirReceta(producto, boton) {
     if (!dialog.open) return;
     const insumos = inventario.filter((insumo) => !["bebestibles", "salsas_liquidas"].includes(insumo.categoria));
     dialog.innerHTML = `
-      <form>
+      <form novalidate>
         <h2>Receta de ${escapeHtml(producto.nombre)}</h2>
         <p>Agrega los insumos y las cantidades para una porción.</p>
         ${insumos.length ? "" : "<p>Agrega insumos desde Inventario para crear la receta.</p>"}
@@ -2611,11 +2642,11 @@ async function abrirReceta(producto, boton) {
       ) : null;
       let componente = componenteFijo ?? ingrediente.componente ?? "";
       fila.innerHTML = `
-        <label>Insumo <select name="insumo" required>
+        <label>Insumo <select name="insumo">
           <option value="">Seleccionar insumo</option>
           ${insumos.map((insumo) => `<option value="${insumo.id}" ${insumo.id === (ingrediente.insumo ?? sugerido?.id) ? "selected" : ""}>${escapeHtml(insumo.nombre)}</option>`).join("")}
         </select></label>
-        <label>Cantidad <input name="peso" inputmode="decimal" required value="${ingrediente.peso_kg ? Math.round(Number(ingrediente.peso_kg) * 1000) : ""}"></label>
+        <label>Cantidad <input name="peso" inputmode="decimal" value="${ingrediente.peso_kg ? Math.round(Number(ingrediente.peso_kg) * 1000) : ""}"></label>
         <label>Unidad <select name="unidad"><option value="g">g</option><option value="kg">kg</option></select></label>
         <button class="btn btn-danger" type="button" aria-label="Quitar insumo">Quitar</button>`;
       const selector = fila.querySelector("[name=insumo]");
@@ -2711,6 +2742,9 @@ async function abrirReceta(producto, boton) {
           const insumo = Number(fila.querySelector("[name=insumo]").value);
           const unidad = fila.querySelector("[name=unidad]").value;
           const texto = fila.querySelector("[name=peso]").value.trim().replace(",", ".");
+          if (!insumo) {
+            throw new Error("Elige un insumo en cada fila o quita las filas vacías.");
+          }
           const formato = unidad === "g" ? /^\d+$/ : /^\d+(?:\.\d{1,3})?$/;
           const kg = Number(texto) / (unidad === "g" ? 1000 : 1);
           if (!formato.test(texto) || kg <= 0 || kg > 9999999.999) {
@@ -2895,6 +2929,9 @@ function bindShell() {
           state.ventaDetalle = null;
         }
         if (state.view === "inventario") {
+          if (!INVENTARIO_TABS.some((t) => t.id === state.inventarioTab)) {
+            state.inventarioTab = "existencias";
+          }
           state.inventario = await api.inventario();
           state.productos = await api.productos();
           await Promise.all([cargarMermas(), cargarPorciones(), cargarSinStock()]);
@@ -4354,15 +4391,26 @@ document.getElementById("metodo_pago")?.addEventListener("change", (e) => {
       if (item) abrirPreparacion(item, btn);
     });
   });
+  document.querySelectorAll("[data-inv-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const tab = btn.dataset.invTab;
+      if (!tab || tab === state.inventarioTab) return;
+      if (state.inventarioTab === "existencias" && filasInventarioSinGuardar()) {
+        if (!confirm("Hay cambios en el inventario sin guardar. ¿Cambiar de sección sin guardarlos?")) return;
+      }
+      state.inventarioTab = tab;
+      render();
+    });
+  });
   document.getElementById("form-filtro-sin-stock")?.addEventListener("submit", async (event) => {
     event.preventDefault();
     state.sinStockFiltro = {
       desde: document.getElementById("sin-stock-desde").value,
       hasta: document.getElementById("sin-stock-hasta").value,
     };
+    state.inventarioTab = "sin-stock";
     await cargarSinStock();
     render();
-    document.getElementById("historial-sin-stock")?.scrollIntoView();
   });
   document.getElementById("form-filtro-mermas")?.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -4370,9 +4418,9 @@ document.getElementById("metodo_pago")?.addEventListener("change", (e) => {
       desde: document.getElementById("mermas-desde").value,
       hasta: document.getElementById("mermas-hasta").value,
     };
+    state.inventarioTab = "mermas";
     await cargarMermas();
     render();
-    document.getElementById("historial-mermas")?.scrollIntoView();
   });
 
   document.getElementById("form-agregar-inv")?.addEventListener("submit", async (e) => {

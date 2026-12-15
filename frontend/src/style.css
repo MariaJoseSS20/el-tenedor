@@ -2547,7 +2547,7 @@ select {
 .horario-form {
   display: grid;
   gap: 16px;
-  max-width: 640px;
+  width: 100%;
   margin-top: 12px;
 }
 
@@ -2651,6 +2651,7 @@ select {
   border: 2px solid rgba(26, 26, 75, 0.15);
   border-radius: 10px;
   padding: 12px 14px;
+  min-width: 0;
 }
 
 .horario-turnos legend {
@@ -2669,6 +2670,23 @@ select {
   gap: 6px;
   font-weight: 700;
   font-size: 0.85rem;
+}
+
+.horario-estimados {
+  display: grid;
+  gap: 16px;
+}
+
+@media (min-width: 900px) {
+  .horario-turnos {
+    grid-template-columns: 1fr 1fr;
+    align-items: start;
+  }
+
+  .horario-estimados {
+    grid-template-columns: 1fr 1fr;
+    align-items: start;
+  }
 }
 
 .pedir-closed-msg {
@@ -2902,8 +2920,8 @@ select {
 .pedir-toast.is-error {
   background: #fef2f2;
   border-color: #fca5a5;
-  color: #991b1b;
-  box-shadow: 0 10px 24px rgba(153, 27, 27, 0.14), 0 2px 6px rgba(0, 0, 0, 0.05);
+  color: var(--red);
+  box-shadow: 0 10px 24px rgba(227, 27, 35, 0.14), 0 2px 6px rgba(0, 0, 0, 0.05);
 }
 
 .pedir-toast.is-error .pedir-toast-icon {
@@ -3106,6 +3124,14 @@ select {
   box-shadow: 3px 3px 0 var(--navy);
 }
 
+/* Espacio entre «Actualizar» y el primer cuadro de pedido */
+.row-actions + .pedido-card {
+  margin-top: 1.75rem;
+}
+.panel > .row-actions {
+  margin-bottom: 1rem;
+}
+
 .pedido-card h3 {
   margin: 0 0 6px;
 }
@@ -3233,6 +3259,36 @@ p.promo-descripcion,
 .add-modal-body > p.promo-descripcion,
 .pedir-modal-body > p.promo-descripcion {
   margin: 0 0 12px;
+}
+
+.inv-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 14px;
+}
+
+.inv-tabs button {
+  background: var(--white);
+  color: var(--navy);
+  border: 2px solid var(--navy);
+  border-radius: 999px;
+  padding: 8px 14px;
+  cursor: pointer;
+  font-weight: 700;
+  font-size: 0.78rem;
+  letter-spacing: 0.02em;
+}
+
+.inv-tabs button.active {
+  background: var(--navy);
+  color: var(--white);
+  box-shadow: 3px 3px 0 var(--red);
+}
+
+.inv-tabs button:focus-visible {
+  outline: 2px solid var(--navy);
+  outline-offset: 2px;
 }
 
 .inventario-panel {
@@ -3708,6 +3764,12 @@ p.promo-descripcion,
   margin: 0 0 14px;
 }
 
+.cuenta-motivos.has-error {
+  outline: 2px solid rgba(227, 27, 35, 0.45);
+  outline-offset: 4px;
+  border-radius: 12px;
+}
+
 .cuenta-motivos .cuenta-check {
   margin: 0;
   padding: 8px 10px;
@@ -3722,14 +3784,20 @@ p.promo-descripcion,
 }
 
 .cuenta-check .cuenta-campo-error,
+.cuenta-motivos .cuenta-campo-error,
 .pedir-field .cuenta-campo-error {
   display: block;
   flex: 1 1 100%;
   margin-top: 4px;
   margin-left: 1.6rem;
-  color: #b0151b;
+  color: var(--red);
   font-size: 0.78rem;
   font-weight: 700;
+}
+
+.cuenta-motivos .cuenta-campo-error {
+  margin-left: 0;
+  margin-top: 8px;
 }
 
 .pedir-field .cuenta-campo-error {
@@ -3789,8 +3857,9 @@ p.promo-descripcion,
 }
 
 .cuenta-error {
-  background: #fde8e9;
-  color: #9f1218;
+  background: #fef2f2;
+  border: 1.5px solid #fca5a5;
+  color: var(--red);
 }
 
 .cuenta-aviso {
@@ -3880,8 +3949,8 @@ p.promo-descripcion,
 }
 
 .cuenta-estado.is-mal {
-  background: #fde8e9;
-  color: #9f1218;
+  background: #fef2f2;
+  color: var(--red);
 }
 
 .cuenta-pedido-msg,

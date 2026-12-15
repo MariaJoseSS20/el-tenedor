@@ -111,11 +111,10 @@ function limpiarErroresCampos() {
       a.classList.remove("is-oculto");
     });
   });
-  const check = document.querySelector("#form-cuenta .cuenta-check.has-error");
-  if (check) {
-    check.classList.remove("has-error");
-    check.querySelector("small.cuenta-campo-error")?.remove();
-  }
+  document.querySelectorAll("#form-cuenta .cuenta-check.has-error, #form-cuenta .cuenta-motivos.has-error").forEach((el) => {
+    el.classList.remove("has-error");
+    el.querySelector("small.cuenta-campo-error")?.remove();
+  });
 }
 
 function pintarErrorEnCampo(inputId, mensaje) {
@@ -137,24 +136,32 @@ function pintarErrorEnCampo(inputId, mensaje) {
   s.textContent = mensaje;
 }
 
+function pintarErrorEnBloque(selector, mensaje) {
+  const bloque = document.querySelector(selector);
+  if (!bloque || !mensaje) return false;
+  bloque.classList.add("has-error");
+  let s = bloque.querySelector("small.cuenta-campo-error");
+  if (!s) {
+    s = document.createElement("small");
+    s.className = "cuenta-campo-error";
+    s.setAttribute("role", "alert");
+    bloque.append(s);
+  }
+  s.textContent = mensaje;
+  return true;
+}
+
 function pintarErroresCampos(errores) {
   if (!errores || typeof errores !== "object") return false;
   let hay = false;
   for (const [clave, mensaje] of Object.entries(errores)) {
     if (!mensaje) continue;
     if (clave === "acepta_privacidad") {
-      const check = document.querySelector("#form-cuenta .cuenta-check");
-      if (!check) continue;
-      check.classList.add("has-error");
-      let s = check.querySelector("small.cuenta-campo-error");
-      if (!s) {
-        s = document.createElement("small");
-        s.className = "cuenta-campo-error";
-        s.setAttribute("role", "alert");
-        check.append(s);
-      }
-      s.textContent = mensaje;
-      hay = true;
+      if (pintarErrorEnBloque("#form-cuenta .cuenta-check", mensaje)) hay = true;
+      continue;
+    }
+    if (clave === "motivo") {
+      if (pintarErrorEnBloque("#form-cuenta .cuenta-motivos", mensaje)) hay = true;
       continue;
     }
     const id = CAMPOS_CUENTA[clave];
@@ -163,7 +170,7 @@ function pintarErroresCampos(errores) {
     hay = true;
   }
   if (hay) {
-    document.querySelector("#form-cuenta .pedir-field.has-error input, #form-cuenta .cuenta-check.has-error input")?.focus();
+    document.querySelector("#form-cuenta .pedir-field.has-error input, #form-cuenta .cuenta-check.has-error input, #form-cuenta .cuenta-motivos.has-error input")?.focus();
   }
   return hay;
 }
@@ -173,7 +180,7 @@ function camposDeErrorApi(data) {
   const out = {};
   for (const [k, v] of Object.entries(data)) {
     if (k === "detail" || k === "pendiente" || k === "sesion") continue;
-    if (!(k in CAMPOS_CUENTA) && k !== "acepta_privacidad") continue;
+    if (!(k in CAMPOS_CUENTA) && k !== "acepta_privacidad" && k !== "motivo") continue;
     if (Array.isArray(v)) {
       const texto = v.filter((x) => typeof x === "string").join(" ");
       if (texto) out[k] = texto;
@@ -198,6 +205,18 @@ function validarRegistroLocal(password) {
   if (!document.getElementById("c-acepta")?.checked) {
     errores.acepta_privacidad = "Debes aceptar la política de privacidad.";
   }
+  return errores;
+}
+
+function validarBorrarLocal(password) {
+  const errores = {};
+  const motivo = document.querySelector('input[name="c-motivo"]:checked')?.value || "";
+  const detalle = valor("c-motivo-detalle");
+  if (!motivo) errores.motivo = "Elige por qué quieres eliminar tu cuenta.";
+  else if (motivo === "otro" && detalle.trim().length < 3) {
+    errores.motivo_detalle = "Cuéntanos brevemente el motivo.";
+  }
+  if (!password) errores.password = "Escribe tu contraseña para confirmar.";
   return errores;
 }
 
@@ -813,6 +832,13 @@ function bindPanelCuenta() {
     if (accion === "registro") {
       guardarBorrador();
       const locales = validarRegistroLocal(password);
+      if (Object.keys(locales).length) {
+        pintarErroresCampos(locales);
+        return;
+      }
+    }
+    if (accion === "borrar") {
+      const locales = validarBorrarLocal(password);
       if (Object.keys(locales).length) {
         pintarErroresCampos(locales);
         return;
